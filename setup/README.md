@@ -83,6 +83,7 @@ ssh pi@<address> sudo bash ap/start-dev.sh
 ```
 
 The first run installs `hostapd` and `dnsmasq` and creates a random Wi-Fi password in
-`/etc/travelpi/ap-passphrase` (root only; it is printed once). Nothing starts at boot, and
+`/etc/travelpi/ap-passphrase` (root only; it is printed once). hostapd logs to
+`/run/travelpi/hostapd.log`, dnsmasq to the journal (`journalctl -t dnsmasq-dhcp`). Nothing starts at boot, and
 `wlan0` is released from NetworkManager only until the next reboot, so a reboot always brings
 back the previous state. `sudo bash ap/stop-dev.sh` stops the own Wi-Fi without a reboot.

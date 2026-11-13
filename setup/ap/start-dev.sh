@@ -87,8 +87,16 @@ ip addr flush dev "$AP_IF"
 ip link set "$AP_IF" up
 ip addr add "$AP_ADDR" dev "$AP_IF"
 
-step "Start hostapd"
-hostapd -B -P "$RUN_DIR/hostapd.pid" "$RUN_DIR/hostapd.conf"
+step "Start hostapd (log: $RUN_DIR/hostapd.log)"
+# Right after wlan0 is released, NetworkManager may still hold it for a moment, and hostapd
+# fails. So try a few times.
+for attempt in 1 2 3; do
+    if hostapd -B -t -f "$RUN_DIR/hostapd.log" -P "$RUN_DIR/hostapd.pid" "$RUN_DIR/hostapd.conf"; then
+        break
+    fi
+    [ "$attempt" -lt 3 ] || die "hostapd did not start; see $RUN_DIR/hostapd.log"
+    sleep 2
+done
 
 step "Start dnsmasq"
 dnsmasq --conf-file="$HERE/dnsmasq.conf" --pid-file="$RUN_DIR/dnsmasq.pid"
