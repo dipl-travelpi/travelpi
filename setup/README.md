@@ -66,3 +66,23 @@ ssh pi@<address> 'bash -s' < setup/check-base.sh
 
 `check-base.sh` only reads the system and changes nothing. Every line starts with `OK`, `WARN`
 or `FAIL`. The device is a valid base when there is no `FAIL`; the exit code is then `0`.
+
+## Own Wi-Fi during development
+
+`ap/` holds the configuration of the own Wi-Fi: `hostapd.conf` (access point on `wlan0`, SSID
+`TravelPi`, WPA2) and `dnsmasq.conf` (addresses `10.157.1.100` to `10.157.1.199`, the Pi is
+`10.157.1.1`, DNS, IPv4 only). Later the `ap` module of `travelpid` starts the own Wi-Fi; until
+then two scripts start and stop it by hand.
+
+Connect over the USB Wi-Fi adapter (`wlan1`) or a cable first, never over `wlan0`: the script
+refuses to run otherwise. Copy the folder to the device and start it:
+
+```bash
+scp -r setup/ap pi@<address>:
+ssh pi@<address> sudo bash ap/start-dev.sh
+```
+
+The first run installs `hostapd` and `dnsmasq` and creates a random Wi-Fi password in
+`/etc/travelpi/ap-passphrase` (root only; it is printed once). Nothing starts at boot, and
+`wlan0` is released from NetworkManager only until the next reboot, so a reboot always brings
+back the previous state. `sudo bash ap/stop-dev.sh` stops the own Wi-Fi without a reboot.
