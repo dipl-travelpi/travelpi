@@ -61,6 +61,11 @@ there and start it with Node.js:
 TRAVELPID_SOCKET=/path/to/api.sock PORT=3000 node build
 ```
 
+Tested on a Raspberry Pi 3 Model B with Node.js 24 LTS and `travelpid --simulate`: the page
+loads from another device in the network, the values update live, and when `travelpid` is
+stopped and started again the page shows a warning and then goes live again without reloading.
+The dashboard process uses about 70 MB of memory.
+
 ## Not done yet
 
 - There is no login yet (TRA-48). Until then the status page is open to every device in the
