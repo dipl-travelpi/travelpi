@@ -87,3 +87,14 @@ The first run installs `hostapd` and `dnsmasq` and creates a random Wi-Fi passwo
 `/run/travelpi/hostapd.log`, dnsmasq to the journal (`journalctl -t dnsmasq-dhcp`). Nothing starts at boot, and
 `wlan0` is released from NetworkManager only until the next reboot, so a reboot always brings
 back the previous state. `sudo bash ap/stop-dev.sh` stops the own Wi-Fi without a reboot.
+
+Where to look when something goes wrong (all paths on the device):
+
+| What | Path | How to read it |
+|---|---|---|
+| hostapd configuration in use (with the password) | `/run/travelpi/hostapd.conf` | root only; built by `start-dev.sh` from `ap/hostapd.conf` |
+| hostapd log | `/run/travelpi/hostapd.log` | `sudo tail -f /run/travelpi/hostapd.log` |
+| hostapd control interface | `/run/hostapd/wlan0` | `sudo hostapd_cli -i wlan0 status`; without a command it prints events live |
+| dnsmasq configuration | `ap/dnsmasq.conf` in the copied folder | read directly from there |
+| dnsmasq log | journal | `journalctl -t dnsmasq -t dnsmasq-dhcp` |
+| Wi-Fi password | `/etc/travelpi/ap-passphrase` | root only; never copy it into the repository |
