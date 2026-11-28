@@ -66,3 +66,26 @@ ssh pi@<address> 'bash -s' < setup/check-base.sh
 
 `check-base.sh` only reads the system and changes nothing. Every line starts with `OK`, `WARN`
 or `FAIL`. The device is a valid base when there is no `FAIL`; the exit code is then `0`.
+
+## Connectivity check
+
+NetworkManager checks whether the upstream connection reaches the internet or is caught by a
+captive portal (decision 0013). Debian ships with the check switched off, so `uplink.internet`
+would always be `true`. `networkmanager/30-travelpi-connectivity.conf` switches it on: every
+10 s, timeout 5 s. The comments in the file explain the values.
+
+Until the setup script installs it (TRA-52), copy it by hand. A reload keeps all connections:
+
+```bash
+scp setup/networkmanager/30-travelpi-connectivity.conf pi@<address>:
+ssh -t pi@<address> 'sudo install -m 0644 30-travelpi-connectivity.conf /etc/NetworkManager/conf.d/ && sudo systemctl reload NetworkManager'
+```
+
+Check it. The first command prints `b true` twice, the second `full` while the device has
+internet:
+
+```bash
+busctl get-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager \
+  org.freedesktop.NetworkManager ConnectivityCheckAvailable ConnectivityCheckEnabled
+nmcli networking connectivity
+```
