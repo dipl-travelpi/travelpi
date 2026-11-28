@@ -66,6 +66,10 @@ loads from another device in the network, the values update live, and when `trav
 stopped and started again the page shows a warning and then goes live again without reloading.
 The dashboard process uses about 70 MB of memory.
 
+Also tested on the Pi with the real modules `ap` and `uplink` (not yet on `main`): both cards show
+the real state of the own Wi-Fi and the upstream Wi-Fi and update live, for example when the
+upstream connection is taken down or the USB Wi-Fi adapter is unplugged.
+
 ## Not done yet
 
 - There is no login yet (TRA-48). Until then the status page is open to every device in the
