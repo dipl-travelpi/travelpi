@@ -11,6 +11,9 @@ export const DEFAULT_SOCKET = '/run/travelpid/api.sock';
 /** How long to wait for an answer to GET /v0/status. */
 const STATUS_TIMEOUT_MS = 2000;
 
+/** How long to wait for an answer to a command; travelpid itself answers within 5 seconds. */
+const COMMAND_TIMEOUT_MS = 7000;
+
 /** Pause the browser waits before it opens the event stream again (SSE `retry`). */
 export const RETRY_MS = 5000;
 
@@ -51,6 +54,36 @@ export function getStatus(socket: string = socketPath()): Promise<Status> {
 				error instanceof TravelpidUnavailable ? error : new TravelpidUnavailable(error.message)
 			)
 		);
+	});
+}
+
+/** Sends a command. Resolves with any answer of travelpid, also with an error answer. */
+export function postCommand(
+	path: string,
+	body: string,
+	socket: string = socketPath()
+): Promise<{ status: number; body: string }> {
+	return new Promise((resolve, reject) => {
+		const unavailable = (error: Error) => reject(new TravelpidUnavailable(error.message));
+		const request = http.request(
+			{
+				socketPath: socket,
+				path,
+				method: 'POST',
+				headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
+				timeout: COMMAND_TIMEOUT_MS
+			},
+			(response) => {
+				let answer = '';
+				response.setEncoding('utf8');
+				response.on('data', (chunk: string) => (answer += chunk));
+				response.on('end', () => resolve({ status: response.statusCode ?? 502, body: answer }));
+				response.on('error', unavailable);
+			}
+		);
+		request.on('timeout', () => request.destroy(new Error('no answer in time')));
+		request.on('error', unavailable);
+		request.end(body);
 	});
 }
 
