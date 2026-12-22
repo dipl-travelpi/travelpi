@@ -10,6 +10,8 @@ before the code.
 |---|---|
 | `GET /v0/status` | The whole state at once, one section per module |
 | `GET /v0/events` | Server-Sent Events: the current state of every section on connect, then the changed section on every change |
+| `POST /v0/uplink/connect` | Connects to a Wi-Fi network |
+| `POST /v0/uplink/disconnect` | Disconnects from the internet source |
 
 | Section | Module | Content |
 |---|---|---|
@@ -18,6 +20,9 @@ before the code.
 
 A section has the same fields in both paths. Fields without a value are `null`, never missing.
 No response contains secrets.
+
+A command is answered with `202` as soon as the module has accepted it. The result shows up in the
+section of the module.
 
 ## Changing the API
 

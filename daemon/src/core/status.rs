@@ -204,6 +204,20 @@ mod tests {
     }
 
     #[test]
+    fn connect_examples_fit_the_contract() {
+        let doc: Value = serde_norway::from_str(OPENAPI).unwrap();
+        let body = &doc["paths"]["/v0/uplink/connect"]["post"]["requestBody"];
+        let examples = body["content"]["application/json"]["examples"]
+            .as_object()
+            .expect("POST /v0/uplink/connect has examples");
+        for (name, example) in examples {
+            let request: crate::core::command::ConnectRequest =
+                serde_json::from_value(example["value"].clone()).unwrap();
+            assert_eq!(request.check(), Ok(()), "example {name}");
+        }
+    }
+
+    #[test]
     fn missing_values_are_null() {
         let value = serde_json::to_value(UplinkStatus::initial()).unwrap();
         assert_eq!(value["ssid"], Value::Null);

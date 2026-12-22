@@ -6,7 +6,8 @@ mod modules;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use crate::core::api::{Sections, router};
+use crate::core::api::{Api, Commands, Sections, router};
+use crate::core::command::commands;
 use crate::core::reporter::{channel, spawn_module};
 use crate::core::status::{ApStatus, UplinkStatus};
 use crate::core::{server, simulation};
@@ -73,17 +74,27 @@ async fn main() -> ExitCode {
     // A section whose reporter is dropped would end the event stream, so the reporters
     // without a module are kept here until the daemon stops.
     let mut unused_reporters = None;
+    // Modules that take commands are entered here.
+    let mut module_commands = Commands::default();
     if options.simulate {
         tracing::info!("simulation mode");
         spawn_module(ap_reporter, simulation::ap);
-        spawn_module(uplink_reporter, simulation::uplink);
+        let (sender, receiver) = commands();
+        module_commands.uplink = Some(sender);
+        spawn_module(uplink_reporter, move |reporter| {
+            simulation::uplink(reporter, receiver.clone())
+        });
     } else {
         spawn_module(uplink_reporter, modules::uplink::run);
         // The module ap (Lukas) is started here once it exists.
         unused_reporters = Some(ap_reporter);
     }
 
-    let result = server::serve(router(Sections { ap, uplink }), &options.socket).await;
+    let api = Api {
+        sections: Sections { ap, uplink },
+        commands: module_commands,
+    };
+    let result = server::serve(router(api), &options.socket).await;
     drop(unused_reporters);
     match result {
         Ok(()) => ExitCode::SUCCESS,
