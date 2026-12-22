@@ -1,11 +1,8 @@
 // Tests the client against a small fake travelpid on a real Unix socket.
 
-import http from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { UNAVAILABLE_EVENT, type Status } from '#lib/status.js';
+import { fakeTravelpid, tempSocket } from './fake-travelpid.js';
 import { getStatus, relayEvents, TravelpidUnavailable } from './travelpid.js';
 
 const status: Status = {
@@ -28,26 +25,6 @@ const status: Status = {
 		error: null
 	}
 };
-
-const cleanups: (() => void)[] = [];
-afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
-
-function tempSocket(): string {
-	const folder = mkdtempSync(join(tmpdir(), 'travelpid-test-'));
-	cleanups.push(() => rmSync(folder, { recursive: true, force: true }));
-	return join(folder, 'api.sock');
-}
-
-async function fakeTravelpid(handler: http.RequestListener): Promise<string> {
-	const socket = tempSocket();
-	const server = http.createServer(handler);
-	await new Promise<void>((resolve) => server.listen(socket, resolve));
-	cleanups.push(() => {
-		server.closeAllConnections();
-		server.close();
-	});
-	return socket;
-}
 
 async function readAll(stream: ReadableStream<Uint8Array>): Promise<string> {
 	return new Response(stream).text();
