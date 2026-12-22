@@ -2,12 +2,12 @@ openapi: 3.1.0
 
 info:
   title: travelpid API
-  version: 0.1.0
+  version: 0.2.0
   summary: HTTP API of the TravelPi daemon
   description: |
     `travelpid` is the only privileged component of TravelPi. Its clients, the dashboard
     backend and the command-line tool `travelpi`, use this API to read the state of the
-    system, to follow changes as an event stream and, in later versions, to send commands.
+    system, to follow changes as an event stream and to send commands.
 
     **Transport.** The API is plain HTTP/1.1 with JSON bodies on a Unix domain socket,
     not on a TCP port. Who may connect is controlled by the file permissions of the
@@ -16,7 +16,8 @@ info:
         curl --unix-socket <socket path> http://localhost/v0/status
 
     **Versions.** Every path starts with the major version (`/v0/`). Version 0 may still
-    change while the modules are being built; it covers status and events only.
+    change while the modules are being built; it covers status, events and the first
+    commands.
 
     **Sections.** The state is split into one section per module: `ap` (own Wi-Fi) and
     `uplink` (internet source). A section has the same fields in `GET /v0/status` and in
@@ -39,6 +40,18 @@ info:
       count down themselves.
     - Every error response has the body described by the `Error` schema.
 
+    **Commands.** A command is a `POST` to `/v0/<section>/<command>`. The answer `202` means
+    that the module has accepted the command and started, not that it worked. The result shows
+    up in the section of the module, in `GET /v0/status` and in the event stream. A new command
+    replaces one of the same module that is still running. If a command is not accepted, nothing
+    changes, also not later:
+
+    - `400` `invalid_request`: the body is wrong
+    - `409` `not_possible`: the module cannot do this right now; `message` says why
+    - `501` `not_implemented`: the module takes no commands yet
+    - `503` `module_unavailable`: the module does not answer, for example because it is being
+      restarted
+
 servers:
   - url: http://localhost
     description: |
@@ -51,6 +64,8 @@ security: []
 tags:
   - name: status
     description: Reading the state of the system
+  - name: uplink
+    description: Commands for the internet source
 
 paths:
   /v0/status:
@@ -170,8 +185,90 @@ paths:
         default:
           $ref: '#/components/responses/UnexpectedError'
 
+  /v0/uplink/connect:
+    post:
+      operationId: connectUplink
+      tags: [uplink]
+      summary: Connect to a Wi-Fi network
+      description: |
+        Connects the internet source to the given network, also if it is connected to another
+        one. The section `uplink` then goes to `connecting` and on to `connected` or `failed`.
+
+        The password is a secret: it is not logged and never appears in a response, in the
+        status or in an event.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UplinkConnect'
+            examples:
+              protected:
+                summary: Network with a password
+                value:
+                  ssid: Hotel-Guest
+                  password: made-up-password
+              open:
+                summary: Open network
+                value:
+                  ssid: Airport-Free
+                  password: null
+      responses:
+        '202':
+          description: Accepted; the result shows up in the section `uplink`.
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '409':
+          $ref: '#/components/responses/NotPossible'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '503':
+          $ref: '#/components/responses/ModuleUnavailable'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+
+  /v0/uplink/disconnect:
+    post:
+      operationId: disconnectUplink
+      tags: [uplink]
+      summary: Disconnect from the internet source
+      description: |
+        Ends the connection, or the attempt to connect. The section `uplink` then goes to
+        `disconnected`. The request has no body.
+      responses:
+        '202':
+          description: Accepted; the result shows up in the section `uplink`.
+        '409':
+          $ref: '#/components/responses/NotPossible'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '503':
+          $ref: '#/components/responses/ModuleUnavailable'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+
 components:
   schemas:
+    UplinkConnect:
+      type: object
+      description: The network to connect to.
+      required: [ssid]
+      additionalProperties: false
+      properties:
+        ssid:
+          type: string
+          minLength: 1
+          description: Name of the network, 1 to 32 bytes in UTF-8.
+        password:
+          type: [string, 'null']
+          minLength: 8
+          maxLength: 63
+          pattern: '^[ -~]*$'
+          writeOnly: true
+          description: |
+            Password of the network, printable ASCII characters only. `null` or left out for an
+            open network.
+
     Status:
       type: object
       description: The state of the whole system, one field per section.
@@ -314,6 +411,42 @@ components:
           examples: [No such endpoint]
 
   responses:
+    InvalidRequest:
+      description: The body is wrong. The answer never repeats parts of it.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: invalid_request
+            message: password must be 8 to 63 printable ASCII characters
+    NotPossible:
+      description: The module cannot do this in its current state.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: not_possible
+            message: no Wi-Fi adapter
+    NotImplemented:
+      description: The module takes no commands yet.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: not_implemented
+            message: This module takes no commands yet
+    ModuleUnavailable:
+      description: The module does not answer, for example because it is being restarted.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: module_unavailable
+            message: The module does not answer, try again in a moment
     UnexpectedError:
       description: Any other error, for example an unknown path (`404`).
       content:
