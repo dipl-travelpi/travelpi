@@ -77,3 +77,63 @@ async fn stop_signal() {
         _ = terminate.recv() => {}
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    /// A socket path in a new folder below the temporary folder.
+    fn socket_path(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("travelpid-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        folder.join("api.sock")
+    }
+
+    async fn wait_until_listening(path: &Path) {
+        for _ in 0..100 {
+            // The permissions are set right after the socket appears.
+            if mode(path) == Some(SOCKET_MODE) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the server does not listen with the right permissions");
+    }
+
+    fn mode(path: &Path) -> Option<u32> {
+        let metadata = std::fs::metadata(path).ok()?;
+        Some(metadata.permissions().mode() & 0o777)
+    }
+
+    #[tokio::test]
+    async fn only_owner_and_group_may_connect() {
+        let path = socket_path("mode");
+        let server = tokio::spawn({
+            let path = path.clone();
+            async move { serve(Router::new(), &path).await }
+        });
+        wait_until_listening(&path).await;
+        assert_eq!(mode(path.parent().unwrap()), Some(FOLDER_MODE));
+
+        // A second daemon must not take over the socket.
+        let second = serve(Router::new(), &path).await;
+        assert_eq!(second.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn other_files_are_not_replaced() {
+        let path = socket_path("file");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "important").unwrap();
+
+        let result = serve(Router::new(), &path).await;
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "important");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+}

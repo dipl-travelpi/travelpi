@@ -4,37 +4,54 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use axum::extract::State;
+use axum::extract::rejection::JsonRejection;
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use tokio::sync::watch;
 use tokio_stream::wrappers::WatchStream;
 use tokio_stream::{Stream, StreamExt};
 
+use crate::core::command::{CommandError, CommandSender, ConnectRequest, UplinkCommand};
 use crate::core::status::{ApStatus, ErrorBody, Section, Status, UplinkStatus};
 
 /// Interval of the `: keep-alive` comment in the event stream.
 const KEEP_ALIVE: Duration = Duration::from_secs(30);
 
-/// Latest value of every section. Cloning is cheap; every request gets its own copy.
+/// Everything the routes need. Cloning is cheap; every request gets its own copy.
+#[derive(Clone)]
+pub struct Api {
+    pub sections: Sections,
+    pub commands: Commands,
+}
+
+/// Latest value of every section.
 #[derive(Clone)]
 pub struct Sections {
     pub ap: watch::Receiver<ApStatus>,
     pub uplink: watch::Receiver<UplinkStatus>,
 }
 
-pub fn router(sections: Sections) -> Router {
+/// Where the commands of each module go. `None` if the module takes no commands yet.
+#[derive(Clone, Default)]
+pub struct Commands {
+    pub uplink: Option<CommandSender<UplinkCommand>>,
+}
+
+pub fn router(api: Api) -> Router {
     Router::new()
         .route("/v0/status", get(get_status))
         .route("/v0/events", get(get_events))
+        .route("/v0/uplink/connect", post(connect_uplink))
+        .route("/v0/uplink/disconnect", post(disconnect_uplink))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
-        .with_state(sections)
+        .with_state(api)
 }
 
-async fn get_status(State(sections): State<Sections>) -> Json<Status> {
+async fn get_status(State(Api { sections, .. }): State<Api>) -> Json<Status> {
     Json(Status {
         ap: sections.ap.borrow().clone(),
         uplink: sections.uplink.borrow().clone(),
@@ -44,7 +61,7 @@ async fn get_status(State(sections): State<Sections>) -> Json<Status> {
 /// Server-Sent Events. `WatchStream::new` yields the current value first and then every
 /// change, so a client gets the whole state right after connecting.
 async fn get_events(
-    State(sections): State<Sections>,
+    State(Api { sections, .. }): State<Api>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let ap = WatchStream::new(sections.ap).map(to_event);
     let uplink = WatchStream::new(sections.uplink).map(to_event);
@@ -60,6 +77,48 @@ fn to_event<T: Section>(section: T) -> Result<Event, Infallible> {
             Event::default().comment(" serialization failed")
         });
     Ok(event)
+}
+
+async fn connect_uplink(
+    State(api): State<Api>,
+    body: Result<Json<ConnectRequest>, JsonRejection>,
+) -> Response {
+    // The text of the rejection is not passed on: it could quote parts of the body.
+    let Ok(Json(request)) = body else {
+        return invalid_request("The body does not fit this endpoint");
+    };
+    if let Err(reason) = request.check() {
+        return invalid_request(reason);
+    }
+    give(api.commands.uplink, UplinkCommand::Connect(request)).await
+}
+
+async fn disconnect_uplink(State(api): State<Api>) -> Response {
+    give(api.commands.uplink, UplinkCommand::Disconnect).await
+}
+
+/// Hands a command to its module and turns the answer into a response.
+async fn give<C>(module: Option<CommandSender<C>>, command: C) -> Response {
+    let Some(module) = module else {
+        return error(
+            StatusCode::NOT_IMPLEMENTED,
+            "not_implemented",
+            "This module takes no commands yet",
+        );
+    };
+    match module.send(command).await {
+        Ok(()) => StatusCode::ACCEPTED.into_response(),
+        Err(CommandError::Rejected(reason)) => error(StatusCode::CONFLICT, "not_possible", reason),
+        Err(CommandError::Unavailable) => error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "module_unavailable",
+            "The module does not answer, try again in a moment",
+        ),
+    }
+}
+
+fn invalid_request(message: &'static str) -> Response {
+    error(StatusCode::BAD_REQUEST, "invalid_request", message)
 }
 
 async fn not_found() -> Response {
@@ -81,6 +140,7 @@ fn error(status: StatusCode, code: &'static str, message: &'static str) -> Respo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::command::commands;
     use crate::core::reporter::channel;
     use axum::body::Body;
     use axum::http::Request;
@@ -90,7 +150,91 @@ mod tests {
     fn test_router() -> (Router, crate::core::reporter::Reporter<ApStatus>) {
         let (ap_reporter, ap) = channel::<ApStatus>();
         let (_uplink_reporter, uplink) = channel::<UplinkStatus>();
-        (router(Sections { ap, uplink }), ap_reporter)
+        let sections = Sections { ap, uplink };
+        let commands = Commands::default();
+        (router(Api { sections, commands }), ap_reporter)
+    }
+
+    /// A router whose uplink module answers every command with `answer`.
+    fn command_router(answer: Result<(), &'static str>) -> Router {
+        let (sender, receiver) = commands::<UplinkCommand>();
+        tokio::spawn(async move {
+            loop {
+                let request = receiver.recv().await;
+                match answer {
+                    Ok(()) => request.accept(),
+                    Err(reason) => request.reject(reason),
+                }
+            }
+        });
+        let (_, ap) = channel::<ApStatus>();
+        let (_, uplink) = channel::<UplinkStatus>();
+        router(Api {
+            sections: Sections { ap, uplink },
+            commands: Commands {
+                uplink: Some(sender),
+            },
+        })
+    }
+
+    async fn post_json(app: Router, path: &str, body: &str) -> Response {
+        let request = Request::post(path)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        app.oneshot(request).await.unwrap()
+    }
+
+    const CONNECT: &str = r#"{"ssid":"Hotel-Guest","password":"made-up-password"}"#;
+
+    #[tokio::test]
+    async fn accepted_command_has_no_body() {
+        for (path, body) in [
+            ("/v0/uplink/connect", CONNECT),
+            ("/v0/uplink/disconnect", ""),
+        ] {
+            let response = post_json(command_router(Ok(())), path, body).await;
+            assert_eq!(response.status(), StatusCode::ACCEPTED, "{path}");
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            assert!(bytes.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn rejected_command_says_why() {
+        let app = command_router(Err("no adapter"));
+        let response = post_json(app, "/v0/uplink/connect", CONNECT).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = body_json(response).await;
+        assert_eq!(body["code"], "not_possible");
+        assert_eq!(body["message"], "no adapter");
+    }
+
+    #[tokio::test]
+    async fn module_without_commands_is_not_implemented() {
+        let (app, _reporter) = test_router();
+        let response = post_json(app, "/v0/uplink/connect", CONNECT).await;
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(body_json(response).await["code"], "not_implemented");
+    }
+
+    #[tokio::test]
+    async fn bad_body_is_an_invalid_request_and_is_not_repeated() {
+        for body in [
+            "",
+            "not json",
+            r#"{"ssid":"a","password":12345678}"#,
+            r#"{"ssid":"a","password":"secret"}"#,
+            r#"{"ssid":"a","password":null,"secret":1}"#,
+        ] {
+            let app = command_router(Ok(()));
+            let response = post_json(app, "/v0/uplink/connect", body).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
+            let answer = body_json(response).await;
+            assert_eq!(answer["code"], "invalid_request");
+            let message = answer["message"].as_str().unwrap();
+            assert!(!message.contains("secret") && !message.contains("12345678"));
+        }
     }
 
     async fn body_json(response: Response) -> serde_json::Value {
