@@ -1,12 +1,14 @@
 #!/usr/sbin/nft -f
-# TravelPi ruleset, first version (milestone M2): routing and NAT from the own Wi-Fi to the
-# upstream connection. There is no tunnel yet, so traffic leaves directly through the uplink.
+# TravelPi base ruleset: everything that is not allowed here is dropped (default deny), for
+# IPv4 and IPv6. It covers traffic to the Pi itself (input) and through the Pi (forward).
+# Traffic of the devices leaves through the tunnel or, without a kill switch yet, directly.
 # Load it as a whole file (nft -f), never rule by rule, so a change is applied atomically.
 
 # Interfaces and address range. The names are the ones found on the development Pi;
 # confirm them on the device before relying on them.
 define AP_IF = "wlan0"         # own Wi-Fi (access point, onboard chip)
 define UPLINK_IF = "wlan1"     # upstream Wi-Fi (USB adapter)
+define TUNNEL_IF = "wg0"       # encrypted tunnel, created by travelpid
 define AP_NET = 10.157.1.0/24  # addresses of the own Wi-Fi
 
 # Create the table if it is missing, then delete it. Loading this file again therefore
@@ -15,26 +17,66 @@ table inet travelpi
 delete table inet travelpi
 
 table inet travelpi {
+	# Packets addressed to the Pi itself.
+	chain input {
+		type filter hook input priority filter; policy drop;
+
+		# Programs on the Pi talk to each other over the loopback interface.
+		iifname "lo" accept
+
+		# No IPv6 at all: the own Wi-Fi gives out no IPv6 addresses, and without router
+		# advertisements the Pi gets none from the uplink either.
+		meta nfproto ipv6 drop
+
+		# Answers to connections the Pi has opened itself.
+		ct state established,related accept
+		ct state invalid drop
+
+		# Answers of a DHCP server when the Pi is the client (every interface but the own Wi-Fi).
+		iifname != $AP_IF udp sport 67 udp dport 68 accept
+
+		# Extra rules of this one device, for example SSH during development. The folder is
+		# empty or missing on a normal device. A rule here can only allow more.
+		include "/etc/travelpi/firewall.d/*.nft"
+
+		# Services for the devices in the own Wi-Fi. Nothing is open towards the uplink.
+		iifname $AP_IF jump from_own_wifi
+	}
+
+	chain from_own_wifi {
+		# DHCP comes first and without an address check: a new device has no address yet.
+		udp sport 68 udp dport 67 accept
+
+		ip saddr != $AP_NET drop
+		meta l4proto { tcp, udp } th dport 53 accept       # DNS
+		ip daddr 224.0.0.251 udp dport 5353 accept          # mDNS, for travelpi.local
+		tcp dport { 80, 443 } accept                        # dashboard
+		icmp type echo-request accept                       # ping
+	}
+
 	# Packets that pass through the Pi from one interface to another.
-	# Everything that is not allowed below is dropped (policy drop).
 	chain forward {
 		type filter hook forward priority filter; policy drop;
 
 		# IPv6 is not forwarded at all, so nothing can bypass the later tunnel over IPv6.
 		meta nfproto ipv6 drop
 
+		# Packets get smaller in the tunnel. Tell both ends of a TCP connection in time.
+		oifname $TUNNEL_IF tcp flags syn tcp option maxseg size set rt mtu
+		iifname $TUNNEL_IF tcp flags syn tcp option maxseg size set 1360
+
 		# Answers to connections that were allowed are let back in.
 		ct state established,related accept
 		ct state invalid drop
 
-		# New connections: only from the own Wi-Fi, only out through the uplink.
-		iifname $AP_IF oifname $UPLINK_IF ip saddr $AP_NET accept
+		# New connections: only from the own Wi-Fi, only out through the tunnel or the uplink.
+		iifname $AP_IF oifname { $TUNNEL_IF, $UPLINK_IF } ip saddr $AP_NET accept
 	}
 
 	# Address translation: devices of the own Wi-Fi go out with the address of the Pi.
 	chain postrouting {
 		type nat hook postrouting priority srcnat; policy accept;
 
-		oifname $UPLINK_IF ip saddr $AP_NET masquerade
+		oifname { $TUNNEL_IF, $UPLINK_IF } ip saddr $AP_NET masquerade
 	}
 }

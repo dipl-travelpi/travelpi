@@ -11,10 +11,13 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio::time::sleep;
 
-use crate::core::command::{CommandReceiver, ConnectRequest, Request, UplinkCommand};
+use crate::core::command::{
+    CommandReceiver, ConnectRequest, Request, TunnelCommand, UplinkCommand,
+};
 use crate::core::reporter::Reporter;
 use crate::core::status::{
-    ApState, ApStatus, Section, Security, UplinkNetwork, UplinkNetworks, UplinkState, UplinkStatus,
+    ApState, ApStatus, Section, Security, TunnelState, TunnelStatus, UplinkNetwork, UplinkNetworks,
+    UplinkState, UplinkStatus,
 };
 
 /// Simulated own Wi-Fi: starts, then runs with a number of devices that changes every 10 s.
@@ -255,6 +258,47 @@ async fn uplink_demo(reporter: &Reporter<UplinkStatus>) {
         });
         sleep(Duration::from_secs(5)).await;
     }
+}
+
+/// Name of the simulated profile whose server never answers.
+const SILENT_PROFILE: &str = "Broken";
+
+/// Simulated tunnel: connects with the profile used last, then does what it is told.
+pub async fn tunnel(reporter: Reporter<TunnelStatus>, commands: CommandReceiver<TunnelCommand>) {
+    let mut profile = Some("Home".to_string());
+    let mut last_used = "Home".to_string();
+    loop {
+        let request = tokio::select! {
+            request = commands.recv() => request,
+            () = tunnel_state(&reporter, profile.clone()) => commands.recv().await,
+        };
+        match request.command.clone() {
+            TunnelCommand::Connect(connect) => {
+                last_used = connect.profile.unwrap_or(last_used);
+                profile = Some(last_used.clone());
+            }
+            TunnelCommand::Disconnect => profile = None,
+        }
+        request.accept();
+    }
+}
+
+async fn tunnel_state(reporter: &Reporter<TunnelStatus>, profile: Option<String>) {
+    let status = |state, error: Option<&str>| TunnelStatus {
+        state,
+        profile: profile.clone(),
+        error: error.map(String::from),
+    };
+    if profile.is_none() {
+        return reporter.set(status(TunnelState::Stopped, None));
+    }
+    reporter.set(status(TunnelState::Connecting, None));
+    sleep(Duration::from_secs(2)).await;
+    if profile.as_deref() == Some(SILENT_PROFILE) {
+        let error = Some("no answer from the VPN server");
+        return reporter.set(status(TunnelState::Failed, error));
+    }
+    reporter.set(status(TunnelState::Connected, None));
 }
 
 #[cfg(test)]
