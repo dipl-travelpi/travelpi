@@ -137,6 +137,22 @@ pub enum UplinkCommand {
 #[derive(Debug, Clone, PartialEq)]
 pub enum FirewallCommand {
     KillSwitch(KillSwitch),
+    /// From the module `portal`: one device may log in at the hotel without the tunnel.
+    #[allow(dead_code, reason = "the portal module does not exist yet")]
+    StartLogin(Login),
+    /// From the module `portal`: the login is done, or the user has given up.
+    #[allow(dead_code, reason = "the portal module does not exist yet")]
+    EndLogin,
+}
+
+/// The device for the login mode.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Login {
+    /// Hardware address, such as `02:00:00:00:00:01`.
+    pub device: String,
+    /// The kernel ends the login mode after this time, whatever else happens. At most 10
+    /// minutes.
+    pub duration: Duration,
 }
 
 /// Body of `POST /v0/firewall/kill_switch`.

@@ -177,6 +177,8 @@ pub struct FirewallStatus {
     pub state: FirewallState,
     /// `None` while it is unknown. Never shown as on without having been read.
     pub kill_switch: Option<bool>,
+    /// One device may log in at the hotel without the tunnel right now.
+    pub login_mode: Option<bool>,
     pub error: Option<String>,
 }
 
@@ -187,6 +189,7 @@ impl Section for FirewallStatus {
         FirewallStatus {
             state: FirewallState::Unavailable,
             kill_switch: None,
+            login_mode: None,
             error: None,
         }
     }

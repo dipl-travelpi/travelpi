@@ -14,7 +14,7 @@ internet only through the tunnel.
 | `development.nft` | `/etc/travelpi/firewall.d/` | **Development Pi only:** SSH on every interface and port 3000 for the own Wi-Fi |
 | `development-output.nft` | `/etc/travelpi/firewall.d/output/` | **Development Pi only:** the Pi itself may use the cable freely |
 | `test-ruleset.sh` | – | Tests the ruleset with real packets on a development computer |
-| `mod.rs`, `nft.rs` | – | The module `firewall` of `travelpid`: shows whether the rules are loaded and switches the kill switch |
+| `mod.rs`, `nft.rs` | – | The module `firewall` of `travelpid`: shows whether the rules are loaded and fills its sets |
 
 ## What is allowed
 
@@ -30,6 +30,21 @@ internet only through the tunnel.
 | anywhere, IPv6 | anywhere | nothing, only on the loopback interface |
 
 SSH is closed on a normal device. Another module that needs an open port asks for a rule here.
+
+## Login mode
+
+Before the login at a hotel the tunnel cannot come up. For the login one device gets a narrow way past
+it. The module `portal` starts it with the command `StartLogin` (hardware address of the device and a
+duration of at most 10 minutes) and ends it with `EndLogin`.
+
+- The device may use DNS and the web ports 80, 443, 8080 and 8443 without the tunnel, nothing else. For
+  all other devices nothing changes.
+- **The kernel ends the mode by itself** when the time is up (`timeout` of the set), also if
+  `travelpid` has crashed. A restart of `travelpid` ends it too.
+- Every packet is checked against the set, so an open connection ends together with the mode.
+- DNS requests of the device go to the DNS server of the hotel (`dnat`), because dnsmasq only asks
+  through the tunnel.
+- A routing rule of the module `tunnel` sends the marked packets (`0x5451`) past the tunnel.
 
 ## The kill switch
 

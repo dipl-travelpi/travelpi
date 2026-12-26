@@ -18,6 +18,9 @@ const OWN_WIFI: &str = "wlan0";
 const MARK: &str = "0x5450";
 /// Routing table for everything that goes into the tunnel.
 const TABLE: &str = "5450";
+/// Mark on the packets of a device in the login mode, set by the firewall. They go past the
+/// tunnel.
+const LOGIN_MARK: &str = "0x5451";
 /// How long looking up the name of the server may take.
 const LOOKUP_LIMIT: Duration = Duration::from_secs(5);
 
@@ -119,8 +122,11 @@ async fn configure(profile: &Profile, server: SocketAddrV4) -> Result<(), String
         "-4", "route", "add", "default", "dev", INTERFACE, "table", TABLE,
     ])
     .await?;
-    for rule in [["iif", OWN_WIFI], ["oif", INTERFACE]] {
-        let rule = [rule[0], rule[1], "lookup", TABLE, "priority", TABLE];
+    for rule in [
+        ["fwmark", LOGIN_MARK, "lookup", "main", "priority", "5449"],
+        ["iif", OWN_WIFI, "lookup", TABLE, "priority", TABLE],
+        ["oif", INTERFACE, "lookup", TABLE, "priority", TABLE],
+    ] {
         // Without the tunnel the table is empty and the rules do nothing, so they stay.
         // Remove them first, otherwise they would be there twice.
         let _ = ip(&[&["-4", "rule", "delete"][..], &rule].concat()).await;
