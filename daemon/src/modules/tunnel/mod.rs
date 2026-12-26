@@ -122,7 +122,15 @@ impl<S: System> Tunnel<S> {
         self.start_last_used();
         let mut address = self.sections.uplink.borrow_and_update().ipv4;
         loop {
-            let next = self.step().await;
+            // Finding the server can take longer than a command may wait, so a command
+            // interrupts the step. The next round starts it again from the beginning.
+            let next = tokio::select! {
+                next = self.step() => next,
+                request = commands.recv() => {
+                    self.carry_out(request).await;
+                    continue;
+                }
+            };
             self.update_dns().await;
             tokio::select! {
                 () = sleep_until(next) => {}
@@ -406,10 +414,13 @@ mod tests {
         ups: usize,
         /// What dnsmasq has been told, in order.
         dns: Vec<String>,
+        look_up_takes: Duration,
     }
 
     impl System for Arc<Mutex<Fake>> {
         async fn look_up(&mut self, endpoint: &Endpoint) -> Result<SocketAddrV4, String> {
+            let delay = self.lock().unwrap().look_up_takes;
+            sleep(delay).await;
             match self.lock().unwrap().name_known {
                 true => Ok(SocketAddrV4::new(
                     Ipv4Addr::new(192, 0, 2, 1),
@@ -616,6 +627,23 @@ mod tests {
         assert_eq!(
             state_after(&running, 3).await,
             (TunnelState::Connected, None)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn commands_do_not_wait_for_the_dns_server() {
+        let mut fake = answering(0);
+        fake.name_known = false;
+        fake.look_up_takes = Duration::from_secs(60);
+        let running = start(fake, Some("Home"));
+        sleep(Duration::from_secs(1)).await;
+        let asked = Instant::now();
+        let answer = running.sender.send(TunnelCommand::Disconnect).await;
+        assert_eq!(answer, Ok(()));
+        assert!(asked.elapsed() < Duration::from_secs(1));
+        assert_eq!(
+            state_after(&running, 120).await,
+            (TunnelState::Stopped, None)
         );
     }
 
