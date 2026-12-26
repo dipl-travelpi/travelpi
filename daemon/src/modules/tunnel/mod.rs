@@ -7,6 +7,7 @@
 //! The module protects nothing: that no packet leaves without the tunnel is the job of the
 //! firewall, which does not depend on this module.
 
+mod dns;
 mod profile;
 mod store;
 mod wireguard;
@@ -18,7 +19,9 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::core::command::{CommandReceiver, Request, TunnelCommand};
 use crate::core::reporter::Reporter;
-use crate::core::status::{TunnelProfile, TunnelProfiles, TunnelState, TunnelStatus, UplinkStatus};
+use crate::core::status::{
+    FirewallStatus, TunnelProfile, TunnelProfiles, TunnelState, TunnelStatus, UplinkStatus,
+};
 use profile::Profile;
 use store::Store;
 use wireguard::{System, WireGuard};
@@ -49,22 +52,32 @@ pub async fn run(
     reporter: Reporter<TunnelStatus>,
     commands: CommandReceiver<TunnelCommand>,
     uplink: watch::Receiver<UplinkStatus>,
+    firewall: watch::Receiver<FirewallStatus>,
     profiles: watch::Sender<TunnelProfiles>,
 ) {
-    let tunnel = Tunnel::new(reporter, uplink, profiles, Store::default(), WireGuard);
+    let sections = Sections { uplink, firewall };
+    let tunnel = Tunnel::new(reporter, sections, profiles, Store::default(), WireGuard);
     tunnel.run(commands).await;
+}
+
+/// The sections of other modules this one looks at.
+struct Sections {
+    uplink: watch::Receiver<UplinkStatus>,
+    firewall: watch::Receiver<FirewallStatus>,
 }
 
 struct Tunnel<S> {
     system: S,
     store: Store,
     reporter: Reporter<TunnelStatus>,
-    uplink: watch::Receiver<UplinkStatus>,
+    sections: Sections,
     profiles: watch::Sender<TunnelProfiles>,
     /// The profile the tunnel is to be connected with; `None` if it is switched off.
     wanted: Option<(String, Profile)>,
     phase: Phase,
     retry: Duration,
+    /// What dnsmasq has been told; `None` if it must be told again.
+    dns: Option<String>,
 }
 
 enum Phase {
@@ -82,7 +95,7 @@ enum Phase {
 impl<S: System> Tunnel<S> {
     fn new(
         reporter: Reporter<TunnelStatus>,
-        uplink: watch::Receiver<UplinkStatus>,
+        sections: Sections,
         profiles: watch::Sender<TunnelProfiles>,
         store: Store,
         system: S,
@@ -91,13 +104,14 @@ impl<S: System> Tunnel<S> {
             system,
             store,
             reporter,
-            uplink,
+            sections,
             profiles,
             wanted: None,
             phase: Phase::Down {
                 next_try: Instant::now(),
             },
             retry: RETRY_FIRST,
+            dns: None,
         }
     }
 
@@ -106,21 +120,37 @@ impl<S: System> Tunnel<S> {
         self.take_down().await;
         self.list_profiles();
         self.start_last_used();
-        let mut address = self.uplink.borrow_and_update().ipv4;
+        let mut address = self.sections.uplink.borrow_and_update().ipv4;
         loop {
             let next = self.step().await;
+            self.update_dns().await;
             tokio::select! {
                 () = sleep_until(next) => {}
-                Ok(()) = self.uplink.changed() => {
-                    let now = self.uplink.borrow_and_update().ipv4;
+                Ok(()) = self.sections.uplink.changed() => {
+                    let now = self.sections.uplink.borrow_and_update().ipv4;
                     if now.is_some() && now != address {
                         // A new internet connection: do not wait for the next attempt.
                         self.start_over();
                     }
                     address = now;
                 }
+                // The kill switch decides about DNS without a tunnel.
+                Ok(()) = self.sections.firewall.changed() => {}
                 request = commands.recv() => self.carry_out(request).await,
             }
+        }
+    }
+
+    async fn update_dns(&mut self) {
+        let kill_switch = self.sections.firewall.borrow_and_update().kill_switch;
+        let profile = self.wanted.as_ref().map(|(_, profile)| profile);
+        let servers = dns::servers(profile, kill_switch == Some(false));
+        if self.dns.as_ref() == Some(&servers) {
+            return;
+        }
+        match self.system.set_dns(&servers).await {
+            Ok(()) => self.dns = Some(servers),
+            Err(error) => tracing::warn!(%error, "cannot tell dnsmasq the DNS servers"),
         }
     }
 
@@ -241,6 +271,8 @@ impl<S: System> Tunnel<S> {
                     self.retry = (self.retry * 2).min(RETRY_MAX);
                     return next_try;
                 }
+                // dnsmasq still holds on to the interface from before.
+                self.dns = None;
                 self.phase = Phase::Up {
                     since: Instant::now(),
                     handshake: None,
@@ -372,6 +404,8 @@ mod tests {
         answers_after: Option<Duration>,
         up_since: Option<Instant>,
         ups: usize,
+        /// What dnsmasq has been told, in order.
+        dns: Vec<String>,
     }
 
     impl System for Arc<Mutex<Fake>> {
@@ -406,6 +440,11 @@ mod tests {
                 _ => 0,
             })
         }
+
+        async fn set_dns(&mut self, servers: &str) -> Result<(), String> {
+            self.lock().unwrap().dns.push(servers.to_string());
+            Ok(())
+        }
     }
 
     struct Running {
@@ -426,7 +465,11 @@ mod tests {
         let (uplink, uplink_section) = channel::<UplinkStatus>();
         let (sender, receiver) = commands();
         let (list, profiles) = watch::channel(TunnelProfiles::default());
-        let tunnel = Tunnel::new(reporter, uplink_section, list, store, fake.clone());
+        let sections = Sections {
+            uplink: uplink_section,
+            firewall: channel().1,
+        };
+        let tunnel = Tunnel::new(reporter, sections, list, store, fake.clone());
         tokio::spawn(tunnel.run(receiver));
         Running {
             fake,
@@ -502,6 +545,10 @@ mod tests {
             (TunnelState::Stopped, None)
         );
         assert!(running.fake.lock().unwrap().up_since.is_none());
+        assert_eq!(
+            running.fake.lock().unwrap().dns,
+            ["", "server=10.2.0.1@wg0\n", ""]
+        );
         // The profile is remembered.
         running.sender.send(connect(None)).await.unwrap();
         assert_eq!(

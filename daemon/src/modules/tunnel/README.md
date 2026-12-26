@@ -14,6 +14,7 @@ through. It fills the section `tunnel` of `/v0/status` and carries out the comma
 | `mod.rs` | The module task: starts the tunnel, watches the handshake, tries again, carries out commands |
 | `profile.rs` | Reads and checks a WireGuard configuration file |
 | `store.rs` | Where profiles are kept: `/etc/travelpi/tunnel/`, readable only by root |
+| `dns.rs` | Tells dnsmasq which DNS servers it may ask |
 | `wireguard.rs` | Sets up the interface with `ip` and `wg`, and the `System` trait the tests replace |
 
 ## How it works
@@ -39,6 +40,27 @@ routes: it has to reach the VPN server, the time server and the login page of th
 tunnel. What it may send there is decided by the firewall. The encrypted packets of WireGuard carry
 the mark `0x5450`.
 
+## DNS
+
+dnsmasq answers the devices, but has to ask somebody itself. The module writes the servers it may ask
+to `/run/travelpi/dns-servers.conf` and sends dnsmasq a SIGHUP:
+
+| Tunnel | Kill switch | dnsmasq asks |
+|---|---|---|
+| on | on or off | the DNS servers of the profile (or 9.9.9.9 if it names none), only over `wg0` |
+| off | on | nobody |
+| off | off | the DNS servers of the internet source |
+
+The configuration of dnsmasq needs two lines for it, and no `resolv-file`:
+
+```
+no-resolv
+servers-file=/run/travelpi/dns-servers.conf
+```
+
+Even with a wrong configuration no request of dnsmasq leaves next to the tunnel: the firewall drops
+it. The devices would then have no DNS.
+
 ## Profiles
 
 A profile is the usual WireGuard configuration file of a VPN provider or of an own server.
@@ -59,5 +81,7 @@ Needs `wireguard-tools`, a profile, and the ruleset of the firewall.
    `POST /v0/tunnel/connect`. Expected: `connecting`, then `connected`.
 2. `sudo wg show` shows a handshake and growing counters.
 3. A phone in the own Wi-Fi opens a page that shows its address: it is that of the VPN server.
-4. Restart the Pi and measure the time until `connected` (/LL020/: under 15 seconds once there is an
+4. DNS: `sudo tcpdump -ni wlan1 port 53` shows no name that the phone opens, only those of the Pi
+   itself (VPN server, time server, connectivity check).
+5. Restart the Pi and measure the time until `connected` (/LL020/: under 15 seconds once there is an
    internet connection).
