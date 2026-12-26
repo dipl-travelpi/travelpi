@@ -122,6 +122,46 @@ impl Section for UplinkStatus {
     }
 }
 
+/// State of the encrypted tunnel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TunnelState {
+    Unavailable,
+    Stopped,
+    Connecting,
+    Connected,
+    Failed,
+}
+
+/// Section `tunnel`: the encrypted tunnel to the VPN server.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TunnelStatus {
+    pub state: TunnelState,
+    /// Name of the profile in use.
+    pub profile: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Section for TunnelStatus {
+    const NAME: &'static str = "tunnel";
+
+    fn initial() -> Self {
+        TunnelStatus {
+            state: TunnelState::Unavailable,
+            profile: None,
+            error: None,
+        }
+    }
+
+    fn stopped(&self) -> Self {
+        TunnelStatus {
+            state: TunnelState::Failed,
+            error: Some(MODULE_STOPPED.to_string()),
+            ..TunnelStatus::initial()
+        }
+    }
+}
+
 /// What a network needs so that the daemon can connect to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -153,6 +193,7 @@ pub struct UplinkNetworks {
 pub struct Status {
     pub ap: ApStatus,
     pub uplink: UplinkStatus,
+    pub tunnel: TunnelStatus,
 }
 
 /// Body of every error response.
@@ -208,6 +249,10 @@ mod tests {
             (
                 "UplinkStatus",
                 serde_json::to_value(UplinkStatus::initial()).unwrap(),
+            ),
+            (
+                "TunnelStatus",
+                serde_json::to_value(TunnelStatus::initial()).unwrap(),
             ),
         ];
         for (schema, value) in cases {

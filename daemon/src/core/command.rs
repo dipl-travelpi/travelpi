@@ -133,6 +133,21 @@ pub enum UplinkCommand {
     Forget(ForgetRequest),
 }
 
+/// Commands for the module `tunnel`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TunnelCommand {
+    Connect(ConnectTunnel),
+    Disconnect,
+}
+
+/// Body of `POST /v0/tunnel/connect`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectTunnel {
+    /// `None` for the profile that was used last.
+    pub profile: Option<String>,
+}
+
 /// Body of `POST /v0/uplink/forget`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -185,6 +200,10 @@ impl ConnectRequest {
 pub struct Secret(String);
 
 impl Secret {
+    pub fn new(value: String) -> Self {
+        Secret(value)
+    }
+
     /// The value itself. Never log it and never put it into a section.
     pub fn expose(&self) -> &str {
         &self.0

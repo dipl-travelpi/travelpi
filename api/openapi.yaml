@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: travelpid API
-  version: 0.3.0
+  version: 0.4.0
   summary: HTTP API of the TravelPi daemon
   description: |
     `travelpid` is the only privileged component of TravelPi. Its clients, the dashboard
@@ -19,8 +19,8 @@ info:
     change while the modules are being built; it covers status, events and the first
     commands.
 
-    **Sections.** The state is split into one section per module: `ap` (own Wi-Fi) and
-    `uplink` (internet source). A section has the same fields in `GET /v0/status` and in
+    **Sections.** The state is split into one section per module: `ap` (own Wi-Fi),
+    `uplink` (internet source) and `tunnel` (encrypted tunnel). A section has the same fields in `GET /v0/status` and in
     the event stream.
 
     **Conventions.**
@@ -66,6 +66,8 @@ tags:
     description: Reading the state of the system
   - name: uplink
     description: Commands for the internet source
+  - name: tunnel
+    description: Commands for the encrypted tunnel
 
 paths:
   /v0/status:
@@ -110,6 +112,10 @@ paths:
                       ipv4: 192.0.2.15
                       internet: true
                       error: null
+                    tunnel:
+                      state: connected
+                      profile: Home
+                      error: null
                 failed:
                   summary: Own Wi-Fi running, connecting to the internet source failed
                   value:
@@ -129,6 +135,10 @@ paths:
                       ipv4: null
                       internet: false
                       error: wrong password
+                    tunnel:
+                      state: failed
+                      profile: Home
+                      error: VPN server not found
         '500':
           $ref: '#/components/responses/InternalError'
         default:
@@ -143,9 +153,9 @@ paths:
         A stream of Server-Sent Events (SSE) that stays open. Each event carries one whole
         section, never single fields:
 
-        - `event` is the name of the section: `ap` or `uplink`.
+        - `event` is the name of the section: `ap`, `uplink` or `tunnel`.
         - `data` is the section as JSON, with the same schema as in `GET /v0/status`
-          (`ApStatus` or `UplinkStatus`), on a single line.
+          (`ApStatus`, `UplinkStatus` or `TunnelStatus`), on a single line.
 
         Right after connecting, the daemon sends one event for every section with its
         current state. A client therefore does not need `GET /v0/status` first, and after a
@@ -167,7 +177,7 @@ paths:
                 description: |
                   Server-Sent Events as defined in the HTML standard. The `data` of an `ap`
                   event follows `ApStatus`, the `data` of an `uplink` event follows
-                  `UplinkStatus`.
+                  `UplinkStatus`, and the `data` of a `tunnel` event follows `TunnelStatus`.
               example: |
                 event: ap
                 data: {"interface":"wlan0","state":"running","ssid":"TravelPi","channel":6,"subnet":"10.157.1.0/24","clients":2,"error":null}
@@ -344,6 +354,57 @@ paths:
         default:
           $ref: '#/components/responses/UnexpectedError'
 
+  /v0/tunnel/connect:
+    post:
+      operationId: connectTunnel
+      tags: [tunnel]
+      summary: Switch the tunnel on or change the profile
+      description: |
+        Connects with the given profile, also if the tunnel is connected with another one. After
+        the start of the device this happens by itself with the profile used last.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TunnelConnect'
+            example:
+              profile: Home
+      responses:
+        '202':
+          description: Accepted; the result shows up in the section `tunnel`.
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '409':
+          $ref: '#/components/responses/NotPossible'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '503':
+          $ref: '#/components/responses/ModuleUnavailable'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+
+  /v0/tunnel/disconnect:
+    post:
+      operationId: disconnectTunnel
+      tags: [tunnel]
+      summary: Switch the tunnel off
+      description: |
+        Removes the tunnel until the next `connect` or a restart of the device. This does not
+        switch off the kill switch: without a tunnel the devices have no internet. The request
+        has no body.
+      responses:
+        '202':
+          description: Accepted; the result shows up in the section `tunnel`.
+        '409':
+          $ref: '#/components/responses/NotPossible'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '503':
+          $ref: '#/components/responses/ModuleUnavailable'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+
 components:
   schemas:
     UplinkForget:
@@ -423,12 +484,53 @@ components:
     Status:
       type: object
       description: The state of the whole system, one field per section.
-      required: [ap, uplink]
+      required: [ap, uplink, tunnel]
       properties:
         ap:
           $ref: '#/components/schemas/ApStatus'
         uplink:
           $ref: '#/components/schemas/UplinkStatus'
+        tunnel:
+          $ref: '#/components/schemas/TunnelStatus'
+
+    TunnelStatus:
+      type: object
+      description: |
+        Section `tunnel`: the encrypted tunnel to the VPN server. Provided by the `tunnel` module.
+        It says whether the tunnel works, not whether traffic is protected: without a tunnel the
+        kill switch blocks the traffic at once, while `state` can follow up to three minutes
+        later if the server disappears.
+      required: [state, profile, error]
+      properties:
+        state:
+          type: string
+          description: |
+            - `unavailable`: the module has not reported yet
+            - `stopped`: switched off, or there is no profile yet
+            - `connecting`: waiting for the first answer of the server
+            - `connected`: the server answers
+            - `failed`: the server does not answer, or the tunnel could not be set up; `error` says
+              why. The daemon goes on trying by itself.
+          enum: [unavailable, stopped, connecting, connected, failed]
+        profile:
+          type: [string, 'null']
+          description: Name of the profile in use. `null` while `state` is `stopped`.
+          examples: [Home]
+        error:
+          type: [string, 'null']
+          description: |
+            Short reason, in English. Set when `state` is `failed`, otherwise `null`.
+          examples: [no answer from the VPN server]
+
+    TunnelConnect:
+      type: object
+      description: The profile to connect with.
+      additionalProperties: false
+      properties:
+        profile:
+          type: [string, 'null']
+          description: Name of the profile. `null` or left out for the one used last.
+          examples: [Home]
 
     ApStatus:
       type: object

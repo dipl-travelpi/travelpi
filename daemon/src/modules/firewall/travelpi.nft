@@ -1,13 +1,14 @@
 #!/usr/sbin/nft -f
 # TravelPi base ruleset: everything that is not allowed here is dropped (default deny), for
 # IPv4 and IPv6. It covers traffic to the Pi itself (input) and through the Pi (forward).
-# There is no tunnel yet, so traffic of the devices leaves directly through the uplink.
+# Traffic of the devices leaves through the tunnel or, without a kill switch yet, directly.
 # Load it as a whole file (nft -f), never rule by rule, so a change is applied atomically.
 
 # Interfaces and address range. The names are the ones found on the development Pi;
 # confirm them on the device before relying on them.
 define AP_IF = "wlan0"         # own Wi-Fi (access point, onboard chip)
 define UPLINK_IF = "wlan1"     # upstream Wi-Fi (USB adapter)
+define TUNNEL_IF = "wg0"       # encrypted tunnel, created by travelpid
 define AP_NET = 10.157.1.0/24  # addresses of the own Wi-Fi
 
 # Create the table if it is missing, then delete it. Loading this file again therefore
@@ -60,18 +61,22 @@ table inet travelpi {
 		# IPv6 is not forwarded at all, so nothing can bypass the later tunnel over IPv6.
 		meta nfproto ipv6 drop
 
+		# Packets get smaller in the tunnel. Tell both ends of a TCP connection in time.
+		oifname $TUNNEL_IF tcp flags syn tcp option maxseg size set rt mtu
+		iifname $TUNNEL_IF tcp flags syn tcp option maxseg size set 1360
+
 		# Answers to connections that were allowed are let back in.
 		ct state established,related accept
 		ct state invalid drop
 
-		# New connections: only from the own Wi-Fi, only out through the uplink.
-		iifname $AP_IF oifname $UPLINK_IF ip saddr $AP_NET accept
+		# New connections: only from the own Wi-Fi, only out through the tunnel or the uplink.
+		iifname $AP_IF oifname { $TUNNEL_IF, $UPLINK_IF } ip saddr $AP_NET accept
 	}
 
 	# Address translation: devices of the own Wi-Fi go out with the address of the Pi.
 	chain postrouting {
 		type nat hook postrouting priority srcnat; policy accept;
 
-		oifname $UPLINK_IF ip saddr $AP_NET masquerade
+		oifname { $TUNNEL_IF, $UPLINK_IF } ip saddr $AP_NET masquerade
 	}
 }
