@@ -12,6 +12,8 @@ mod profile;
 mod store;
 mod wireguard;
 
+pub use dns::network_server as network_dns_server;
+
 use std::time::Duration;
 
 use tokio::sync::watch;

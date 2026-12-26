@@ -1,7 +1,8 @@
-//! Module `firewall`: shows whether the ruleset is active and switches the kill switch.
+//! Module `firewall`: shows whether the ruleset is active, switches the kill switch and lets one
+//! device log in at the hotel.
 //!
 //! The protection does not depend on this module. The ruleset `travelpi.nft` is loaded at boot
-//! and works without `travelpid`; the module only fills a set in it. What it reports is read
+//! and works without `travelpid`; the module only fills sets in it. What it reports is read
 //! from the kernel every time, never assumed. See `README.md` in this folder.
 
 mod nft;
@@ -13,11 +14,15 @@ use tokio::time::sleep;
 use crate::core::command::{CommandReceiver, FirewallCommand, Request};
 use crate::core::reporter::Reporter;
 use crate::core::status::{FirewallState, FirewallStatus};
-use crate::modules::uplink;
+use crate::modules::{tunnel, uplink};
 use nft::{Kernel, Nft};
 
 /// How often the rules in the kernel are looked at.
 const REFRESH: Duration = Duration::from_secs(10);
+/// The same during the login mode, whose end is decided by the kernel.
+const REFRESH_LOGIN: Duration = Duration::from_secs(2);
+/// Longest time for the login mode, whatever the portal module asks for.
+const LOGIN_LIMIT: Duration = Duration::from_secs(600);
 /// Interfaces towards the internet: the Wi-Fi adapter, a cable, a phone over USB.
 const EXITS: [&str; 3] = [uplink::INTERFACE, "eth0", "usb0"];
 
@@ -41,13 +46,15 @@ struct Firewall<N> {
 impl<N: Nft> Firewall<N> {
     async fn run(mut self, commands: CommandReceiver<FirewallCommand>) {
         // An exception never survives a restart of the daemon.
-        if let Err(error) = self.nft.apply(nft::kill_switch(true, &EXITS)).await {
-            tracing::warn!(%error, "cannot switch the kill switch on");
+        let script = nft::kill_switch(true, &EXITS) + &nft::end_login();
+        if let Err(error) = self.nft.apply(script).await {
+            tracing::warn!(%error, "cannot remove the exceptions");
         }
         loop {
             self.refresh().await;
+            let login = self.reporter.current().login_mode == Some(true);
             tokio::select! {
-                () = sleep(REFRESH) => {}
+                () = sleep(if login { REFRESH_LOGIN } else { REFRESH }) => {}
                 request = commands.recv() => self.carry_out(request).await,
             }
         }
@@ -67,6 +74,7 @@ impl<N: Nft> Firewall<N> {
             Ok(loaded) => FirewallStatus {
                 state: FirewallState::Active,
                 kill_switch: Some(!loaded.open_exit),
+                login_mode: Some(loaded.login),
                 error: None,
             },
             Err(error) => {
@@ -74,6 +82,7 @@ impl<N: Nft> Firewall<N> {
                 FirewallStatus {
                     state: FirewallState::Failed,
                     kill_switch: None,
+                    login_mode: None,
                     error: Some(NOT_LOADED.into()),
                 }
             }
@@ -85,6 +94,15 @@ impl<N: Nft> Firewall<N> {
     async fn carry_out(&mut self, request: Request<FirewallCommand>) {
         let script = match &request.command {
             FirewallCommand::KillSwitch(switch) => nft::kill_switch(switch.enabled, &EXITS),
+            FirewallCommand::StartLogin(login) => {
+                let duration = login.duration.clamp(Duration::from_secs(1), LOGIN_LIMIT);
+                let dns = tunnel::network_dns_server();
+                match nft::start_login(&login.device, dns, duration) {
+                    Some(script) => script,
+                    None => return request.reject("not a hardware address"),
+                }
+            }
+            FirewallCommand::EndLogin => nft::end_login(),
         };
         match self.nft.apply(script).await {
             Ok(()) => request.accept(),
@@ -100,7 +118,7 @@ impl<N: Nft> Firewall<N> {
 mod tests {
     use super::nft::Loaded;
     use super::*;
-    use crate::core::command::{CommandError, KillSwitch, commands};
+    use crate::core::command::{CommandError, KillSwitch, Login, commands};
     use crate::core::reporter::channel;
     use std::sync::{Arc, Mutex};
 
@@ -122,6 +140,9 @@ mod tests {
             if script.contains("flush set inet travelpi open_exit") {
                 loaded.open_exit = script.contains("add element inet travelpi open_exit");
             }
+            if script.contains("flush set inet travelpi login_device") {
+                loaded.login = script.contains("add element inet travelpi login_device");
+            }
             Ok(())
         }
 
@@ -142,7 +163,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn kill_switch_is_on_after_a_start_and_follows_commands() {
         let fake = Arc::new(Mutex::new(Fake {
-            loaded: Some(Loaded { open_exit: true }),
+            loaded: Some(Loaded {
+                open_exit: true,
+                login: true,
+            }),
             on_disk: true,
         }));
         let (reporter, status) = channel::<FirewallStatus>();
@@ -160,9 +184,31 @@ mod tests {
             assert_eq!(status.borrow().kill_switch, Some(expected));
         }
 
+        // The login mode does not touch the kill switch.
+        assert_eq!(status.borrow().login_mode, Some(false));
+        let login = |device: &str| {
+            FirewallCommand::StartLogin(Login {
+                device: device.into(),
+                duration: Duration::from_secs(300),
+            })
+        };
+        sender.send(login("02:00:00:00:00:01")).await.unwrap();
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(status.borrow().login_mode, Some(true));
+        assert_eq!(status.borrow().kill_switch, Some(true));
+        assert!(sender.send(login("nonsense")).await.is_err());
+        // The kernel ends it by itself; that is noticed.
+        fake.lock().unwrap().loaded = Some(Loaded::default());
+        sleep(REFRESH_LOGIN + Duration::from_secs(1)).await;
+        assert_eq!(status.borrow().login_mode, Some(false));
+        sender.send(login("02:00:00:00:00:01")).await.unwrap();
+        sender.send(FirewallCommand::EndLogin).await.unwrap();
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(status.borrow().login_mode, Some(false));
+
         // Somebody removes the rules: they are loaded again.
         fake.lock().unwrap().loaded = None;
-        sleep(REFRESH).await;
+        sleep(REFRESH + Duration::from_secs(1)).await;
         assert_eq!(status.borrow().state, FirewallState::Active);
     }
 

@@ -5,7 +5,7 @@
 # Kill switch: devices in the own Wi-Fi reach the internet only through the tunnel. This is a
 # fixed rule and needs no program that reacts: without a tunnel there is simply no way out.
 #
-# travelpid never changes a rule. It only fills the set below.
+# travelpid never changes a rule. It only fills the sets below.
 # Load this as a whole file (nft -f), never rule by rule, so a change is applied atomically.
 
 # Interfaces and address range. The names are the ones found on the development Pi;
@@ -14,6 +14,9 @@ define AP_IF = "wlan0"         # own Wi-Fi (access point, onboard chip)
 define TUNNEL_IF = "wg0"       # encrypted tunnel, created by travelpid
 define AP_NET = 10.157.1.0/24  # addresses of the own Wi-Fi
 define TUNNEL_MARK = 0x5450    # on the encrypted packets of WireGuard, set by travelpid
+define LOGIN_MARK = 0x5451     # on the packets of the device in the login mode
+# Web ports for the login page of a hotel. Some use the last two.
+define LOGIN_PORTS = { 80, 443, 8080, 8443 }
 
 # Create the table if it is missing, then delete it. Loading this file again therefore
 # replaces only our own table and leaves rules of other programs alone.
@@ -25,6 +28,33 @@ table inet travelpi {
 	# on. It is empty after every start.
 	set open_exit {
 		type ifname
+	}
+
+	# Login mode: the one device that may log in at the hotel without the tunnel, and the DNS
+	# server of the hotel for it. The kernel removes both when their time is up, also if
+	# travelpid is not running any more.
+	set login_device {
+		type ether_addr
+		flags timeout
+	}
+	map login_dns {
+		type ether_addr : ipv4_addr
+		flags timeout
+	}
+
+	# travelpid has a routing rule for this mark: past the tunnel.
+	chain login_route {
+		type filter hook prerouting priority mangle; policy accept;
+
+		iifname $AP_IF ether saddr @login_device meta mark set $LOGIN_MARK
+	}
+
+	# dnsmasq asks only through the tunnel, which cannot be up before the login. So the
+	# requests of this device go to the DNS server of the hotel instead.
+	chain login_dns_server {
+		type nat hook prerouting priority dstnat; policy accept;
+
+		iifname $AP_IF meta l4proto { tcp, udp } th dport 53 dnat ip to ether saddr map @login_dns
 	}
 
 	# Packets addressed to the Pi itself.
@@ -88,6 +118,13 @@ table inet travelpi {
 	chain from_devices {
 		oifname $TUNNEL_IF accept
 		oifname @open_exit accept
+		ether saddr @login_device jump login_exit
+	}
+
+	# Checked for every packet, so an open connection ends together with the login mode.
+	chain login_exit {
+		tcp dport $LOGIN_PORTS accept
+		meta l4proto { tcp, udp } th dport 53 accept
 	}
 
 	# Packets the Pi itself sends. dnsmasq asks on behalf of the devices, so without this chain

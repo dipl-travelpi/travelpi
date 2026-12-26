@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: travelpid API
-  version: 0.6.0
+  version: 0.7.0
   summary: HTTP API of the TravelPi daemon
   description: |
     `travelpid` is the only privileged component of TravelPi. Its clients, the dashboard
@@ -121,6 +121,7 @@ paths:
                     firewall:
                       state: active
                       kill_switch: true
+                      login_mode: false
                       error: null
                 failed:
                   summary: Own Wi-Fi running, connecting to the internet source failed
@@ -148,6 +149,7 @@ paths:
                     firewall:
                       state: active
                       kill_switch: true
+                      login_mode: false
                       error: null
         '500':
           $ref: '#/components/responses/InternalError'
@@ -671,7 +673,7 @@ components:
       description: |
         Section `firewall`: whether the protection is active. Provided by the `firewall` module, which
         reads it from the kernel.
-      required: [state, kill_switch, error]
+      required: [state, kill_switch, login_mode, error]
       properties:
         state:
           type: string
@@ -686,6 +688,11 @@ components:
             `true`: the devices reach the internet only through the tunnel. `false`: without a tunnel
             their traffic leaves unencrypted. `null` while unknown; clients never show that as
             protected.
+        login_mode:
+          type: [boolean, 'null']
+          description: |
+            `true`: one device may use DNS and web pages without the tunnel to log in at the hotel;
+            its traffic is not encrypted by TravelPi. The mode ends by itself. `null` while unknown.
         error:
           type: [string, 'null']
           description: |

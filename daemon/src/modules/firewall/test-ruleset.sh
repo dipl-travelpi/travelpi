@@ -80,7 +80,8 @@ tcp_service on_upstream socat TCP4-LISTEN:81,fork SYSTEM:'echo $SOCAT_PEERADDR' 
 # IPv6 checks its own addresses for duplicates first, which takes up to two seconds.
 tcp_service on_upstream socat -u TCP4-LISTEN:82,fork OPEN:/dev/null 2>/dev/null
 tcp_service on_upstream socat TCP4-LISTEN:443,fork SYSTEM:"echo yes" 2>/dev/null
-tcp_service on_upstream socat UDP4-RECVFROM:53,fork SYSTEM:"echo yes" 2>/dev/null
+tcp_service on_upstream socat -u TCP4-LISTEN:8080,fork OPEN:/dev/null 2>/dev/null
+tcp_service on_upstream socat UDP4-RECVFROM:53,fork SYSTEM:"echo hotel" 2>/dev/null
 sleep 3
 
 # --- checks ----------------------------------------------------------------------------
@@ -172,6 +173,29 @@ report "the counter works" yes "$([ "$before" -gt 5 ] && echo yes || echo no)"
 sleep 2
 report "switched on again: open connection stops at once" "$before" "$(leaked)"
 report "switched on again: no internet" no "$(ask on_device "$internet")"
+
+echo "# login mode"
+mac=$(on_device ip -brief link show dev0 | awk '{ print $3 }')
+allow() { # hardware address, seconds
+	nft -f - <<-END
+		add element inet travelpi login_device { $1 timeout $2s }
+		add element inet travelpi login_dns { $1 timeout $2s : 192.0.2.1 }
+	END
+}
+allow 02:00:00:00:00:99 60
+report "not for another device" no "$(ask on_device "$internet")"
+allow "$mac" 7
+report "web page" yes "$(ask on_device "$internet")"
+report "DNS goes to the server of the hotel" hotel "$(ask_udp on_device UDP4:10.157.1.1:53)"
+report "nothing else" no "$(ask on_device TCP4:198.51.100.1:81,connect-timeout=1)"
+report "the dashboard stays reachable" yes "$(ask on_device TCP4:10.157.1.1:80,connect-timeout=1)"
+on_device sh -c 'while :; do echo x; sleep 0.05; done | socat - TCP4:198.51.100.1:8080' &
+sleep 8
+before=$(leaked)
+sleep 2
+report "time is up: open connection stops at once" "$before" "$(leaked)"
+report "time is up: no web page" no "$(ask on_device "$internet")"
+report "time is up: DNS of the Pi again" yes "$(ask_udp on_device UDP4:10.157.1.1:53)"
 tunnel_up
 report "tunnel is back" yes "$(ask on_device "$internet")"
 
@@ -190,7 +214,7 @@ report "no IPv6" no "$(ask on_upstream 'TCP6:[fd00:2::15]:80,connect-timeout=1')
 
 echo "# the Pi itself"
 report "root: connectivity check" yes "$(ask on_pi TCP4:192.0.2.1:80,connect-timeout=1)"
-report "root: DNS" yes "$(ask_udp on_pi UDP4:192.0.2.1:53)"
+report "root: DNS" hotel "$(ask_udp on_pi UDP4:192.0.2.1:53)"
 report "nothing else next to the tunnel" no "$(ask on_pi TCP4:192.0.2.1:443,connect-timeout=1)"
 report "not over IPv6" no "$(ask on_pi 'TCP6:[fd00:2::1]:80,connect-timeout=1')"
 report "everything through the tunnel" yes "$(ask on_pi TCP4:198.51.100.1:443,connect-timeout=1)"

@@ -339,15 +339,19 @@ pub async fn firewall(
     commands: CommandReceiver<FirewallCommand>,
 ) {
     let mut kill_switch = true;
+    let mut login_mode = false;
     loop {
         reporter.set(FirewallStatus {
             state: FirewallState::Active,
             kill_switch: Some(kill_switch),
+            login_mode: Some(login_mode),
             error: None,
         });
         let request = commands.recv().await;
         match &request.command {
             FirewallCommand::KillSwitch(switch) => kill_switch = switch.enabled,
+            FirewallCommand::StartLogin(_) => login_mode = true,
+            FirewallCommand::EndLogin => login_mode = false,
         }
         request.accept();
     }

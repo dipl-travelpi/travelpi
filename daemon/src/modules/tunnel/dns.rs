@@ -25,13 +25,10 @@ pub fn servers(tunnel: Option<&Profile>, kill_switch_off: bool) -> String {
     match tunnel {
         Some(profile) if profile.dns.is_empty() => through_tunnel(&[DEFAULT_SERVER]),
         Some(profile) => through_tunnel(&profile.dns),
-        None if kill_switch_off => {
-            let text = std::fs::read_to_string(NETWORK_SERVERS).unwrap_or_default();
-            name_servers(&text)
-                .iter()
-                .map(|server| format!("server={server}\n"))
-                .collect()
-        }
+        None if kill_switch_off => network_servers()
+            .iter()
+            .map(|server| format!("server={server}\n"))
+            .collect(),
         None => String::new(),
     }
 }
@@ -43,8 +40,17 @@ fn through_tunnel(servers: &[Ipv4Addr]) -> String {
         .collect()
 }
 
+/// The first DNS server of the internet source. The firewall needs it for the login mode.
+pub fn network_server() -> Option<Ipv4Addr> {
+    network_servers().first().copied()
+}
+
+fn network_servers() -> Vec<Ipv4Addr> {
+    name_servers(&std::fs::read_to_string(NETWORK_SERVERS).unwrap_or_default())
+}
+
 /// The IPv4 servers in a file like `/etc/resolv.conf`.
-pub fn name_servers(resolv_conf: &str) -> Vec<Ipv4Addr> {
+fn name_servers(resolv_conf: &str) -> Vec<Ipv4Addr> {
     resolv_conf
         .lines()
         .filter_map(|line| line.strip_prefix("nameserver")?.trim().parse().ok())
