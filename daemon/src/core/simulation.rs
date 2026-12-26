@@ -12,12 +12,13 @@ use tokio::sync::watch;
 use tokio::time::sleep;
 
 use crate::core::command::{
-    CommandReceiver, ConnectRequest, Request, TunnelCommand, UplinkCommand,
+    CommandReceiver, ConnectRequest, FirewallCommand, Request, TunnelCommand, UplinkCommand,
 };
 use crate::core::reporter::Reporter;
 use crate::core::status::{
-    ApState, ApStatus, Section, Security, TunnelProfile, TunnelProfiles, TunnelState, TunnelStatus,
-    UplinkNetwork, UplinkNetworks, UplinkState, UplinkStatus,
+    ApState, ApStatus, FirewallState, FirewallStatus, Section, Security, TunnelProfile,
+    TunnelProfiles, TunnelState, TunnelStatus, UplinkNetwork, UplinkNetworks, UplinkState,
+    UplinkStatus,
 };
 
 /// Simulated own Wi-Fi: starts, then runs with a number of devices that changes every 10 s.
@@ -330,6 +331,26 @@ async fn tunnel_state(reporter: &Reporter<TunnelStatus>, profile: Option<String>
         return reporter.set(status(TunnelState::Failed, error));
     }
     reporter.set(status(TunnelState::Connected, None));
+}
+
+/// Simulated firewall: the kill switch is on until it is switched off.
+pub async fn firewall(
+    reporter: Reporter<FirewallStatus>,
+    commands: CommandReceiver<FirewallCommand>,
+) {
+    let mut kill_switch = true;
+    loop {
+        reporter.set(FirewallStatus {
+            state: FirewallState::Active,
+            kill_switch: Some(kill_switch),
+            error: None,
+        });
+        let request = commands.recv().await;
+        match &request.command {
+            FirewallCommand::KillSwitch(switch) => kill_switch = switch.enabled,
+        }
+        request.accept();
+    }
 }
 
 #[cfg(test)]

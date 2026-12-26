@@ -133,6 +133,19 @@ pub enum UplinkCommand {
     Forget(ForgetRequest),
 }
 
+/// Commands for the module `firewall`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FirewallCommand {
+    KillSwitch(KillSwitch),
+}
+
+/// Body of `POST /v0/firewall/kill_switch`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KillSwitch {
+    pub enabled: bool,
+}
+
 /// Commands for the module `tunnel`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TunnelCommand {

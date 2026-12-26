@@ -1,0 +1,7 @@
+# Extra output rule for the development Pi only, never for a normal device.
+# Goes to /etc/travelpi/firewall.d/output/; travelpi.nft includes it inside the chain output.
+#
+# The Pi itself may use the cable freely, for example for updates. The devices still may not.
+# Remove it for a leak test on the cable.
+
+oifname "eth0" accept

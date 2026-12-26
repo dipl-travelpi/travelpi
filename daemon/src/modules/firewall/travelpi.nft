@@ -1,15 +1,19 @@
 #!/usr/sbin/nft -f
-# TravelPi base ruleset: everything that is not allowed here is dropped (default deny), for
-# IPv4 and IPv6. It covers traffic to the Pi itself (input) and through the Pi (forward).
-# Traffic of the devices leaves through the tunnel or, without a kill switch yet, directly.
-# Load it as a whole file (nft -f), never rule by rule, so a change is applied atomically.
+# TravelPi ruleset: everything that is not allowed here is dropped (default deny), for IPv4 and
+# IPv6. It covers traffic to the Pi (input), through the Pi (forward) and of the Pi (output).
+#
+# Kill switch: devices in the own Wi-Fi reach the internet only through the tunnel. This is a
+# fixed rule and needs no program that reacts: without a tunnel there is simply no way out.
+#
+# travelpid never changes a rule. It only fills the set below.
+# Load this as a whole file (nft -f), never rule by rule, so a change is applied atomically.
 
 # Interfaces and address range. The names are the ones found on the development Pi;
 # confirm them on the device before relying on them.
 define AP_IF = "wlan0"         # own Wi-Fi (access point, onboard chip)
-define UPLINK_IF = "wlan1"     # upstream Wi-Fi (USB adapter)
 define TUNNEL_IF = "wg0"       # encrypted tunnel, created by travelpid
 define AP_NET = 10.157.1.0/24  # addresses of the own Wi-Fi
+define TUNNEL_MARK = 0x5450    # on the encrypted packets of WireGuard, set by travelpid
 
 # Create the table if it is missing, then delete it. Loading this file again therefore
 # replaces only our own table and leaves rules of other programs alone.
@@ -17,6 +21,12 @@ table inet travelpi
 delete table inet travelpi
 
 table inet travelpi {
+	# Interfaces through which traffic may leave without the tunnel. Empty: the kill switch is
+	# on. It is empty after every start.
+	set open_exit {
+		type ifname
+	}
+
 	# Packets addressed to the Pi itself.
 	chain input {
 		type filter hook input priority filter; policy drop;
@@ -58,25 +68,59 @@ table inet travelpi {
 	chain forward {
 		type filter hook forward priority filter; policy drop;
 
-		# IPv6 is not forwarded at all, so nothing can bypass the later tunnel over IPv6.
+		# IPv6 is not forwarded at all, so nothing can bypass the tunnel over IPv6.
 		meta nfproto ipv6 drop
+		ct state invalid drop
 
 		# Packets get smaller in the tunnel. Tell both ends of a TCP connection in time.
 		oifname $TUNNEL_IF tcp flags syn tcp option maxseg size set rt mtu
 		iifname $TUNNEL_IF tcp flags syn tcp option maxseg size set 1360
 
-		# Answers to connections that were allowed are let back in.
-		ct state established,related accept
-		ct state invalid drop
+		# To the devices: only answers. In the other direction there is no such rule on
+		# purpose: every single packet of a device is checked below, so that a connection
+		# from the time before the kill switch does not go on.
+		oifname $AP_IF ct state established,related accept
 
-		# New connections: only from the own Wi-Fi, only out through the tunnel or the uplink.
-		iifname $AP_IF oifname { $TUNNEL_IF, $UPLINK_IF } ip saddr $AP_NET accept
+		iifname $AP_IF ip saddr $AP_NET jump from_devices
+	}
+
+	# The only ways out for the devices.
+	chain from_devices {
+		oifname $TUNNEL_IF accept
+		oifname @open_exit accept
+	}
+
+	# Packets the Pi itself sends. dnsmasq asks on behalf of the devices, so without this chain
+	# the names of the pages they open would leave next to the tunnel.
+	chain output {
+		type filter hook output priority filter; policy drop;
+
+		oifname "lo" accept
+		meta nfproto ipv6 drop
+		oifname { $AP_IF, $TUNNEL_IF } accept
+
+		# Answers, for example to SSH where that is allowed.
+		ct direction reply ct state established,related accept
+
+		# What the Pi needs to bring the tunnel up.
+		meta mark $TUNNEL_MARK meta l4proto udp accept      # the tunnel itself
+		udp sport 68 udp dport 67 accept                    # DHCP
+		udp dport 123 accept                                # time, checked by WireGuard servers
+		# As root only, which are NetworkManager (connectivity check) and travelpid (address
+		# of the VPN server). dnsmasq runs as another user.
+		meta skuid 0 meta l4proto { tcp, udp } th dport 53 accept
+		meta skuid 0 tcp dport 80 accept
+
+		oifname @open_exit accept
+
+		# Extra rules of this one device, see input.
+		include "/etc/travelpi/firewall.d/output/*.nft"
 	}
 
 	# Address translation: devices of the own Wi-Fi go out with the address of the Pi.
 	chain postrouting {
 		type nat hook postrouting priority srcnat; policy accept;
 
-		oifname { $TUNNEL_IF, $UPLINK_IF } ip saddr $AP_NET masquerade
+		oifname != $AP_IF ip saddr $AP_NET masquerade
 	}
 }
