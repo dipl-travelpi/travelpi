@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: travelpid API
-  version: 0.4.0
+  version: 0.5.0
   summary: HTTP API of the TravelPi daemon
   description: |
     `travelpid` is the only privileged component of TravelPi. Its clients, the dashboard
@@ -405,8 +405,136 @@ paths:
         default:
           $ref: '#/components/responses/UnexpectedError'
 
+  /v0/tunnel/profiles:
+    get:
+      operationId: getTunnelProfiles
+      tags: [tunnel]
+      summary: List the stored VPN profiles
+      description: |
+        Names and servers only. The configuration with the private key is never returned.
+      responses:
+        '200':
+          description: The list, in alphabetical order.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TunnelProfiles'
+              example:
+                profiles:
+                  - name: Home
+                    server: vpn.example.org:51820
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+
+  /v0/tunnel/add_profile:
+    post:
+      operationId: addTunnelProfile
+      tags: [tunnel]
+      summary: Store a VPN profile
+      description: |
+        Takes the WireGuard configuration file of the VPN provider as text. The file is checked
+        first; if something is wrong with it, or if the name is taken, the answer is `409` and
+        `message` says why. Commands in the file (such as `PostUp`) are ignored. The tunnel does
+        not change; `connect` uses the new profile.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TunnelAddProfile'
+      responses:
+        '202':
+          description: The profile is stored.
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '409':
+          $ref: '#/components/responses/NotPossible'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '503':
+          $ref: '#/components/responses/ModuleUnavailable'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+
+  /v0/tunnel/remove_profile:
+    post:
+      operationId: removeTunnelProfile
+      tags: [tunnel]
+      summary: Delete a VPN profile
+      description: |
+        Deletes the profile with its keys. A profile in use cannot be deleted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TunnelRemoveProfile'
+            example:
+              name: Home
+      responses:
+        '202':
+          description: The profile is deleted.
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '409':
+          $ref: '#/components/responses/NotPossible'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '503':
+          $ref: '#/components/responses/ModuleUnavailable'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+
 components:
   schemas:
+    TunnelProfiles:
+      type: object
+      description: The stored VPN profiles.
+      required: [profiles]
+      properties:
+        profiles:
+          type: array
+          items:
+            type: object
+            required: [name, server]
+            properties:
+              name:
+                type: string
+                description: Name the user has given.
+              server:
+                type: [string, 'null']
+                description: Address and port of the server. `null` if the stored profile is damaged.
+
+    TunnelAddProfile:
+      type: object
+      description: A new VPN profile.
+      required: [name, config]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 32
+          pattern: '^[A-Za-z0-9_-]([A-Za-z0-9 ._-]*[A-Za-z0-9._-])?$'
+          description: Name for the profile.
+          examples: [Home]
+        config:
+          type: string
+          writeOnly: true
+          description: |
+            Text of the WireGuard configuration file. It contains the private key, so it is not
+            logged and never returned.
+
+    TunnelRemoveProfile:
+      type: object
+      description: The profile to delete.
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          description: Name of the profile.
+
     UplinkForget:
       type: object
       description: The stored network to forget.

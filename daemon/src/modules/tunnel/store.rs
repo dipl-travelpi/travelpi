@@ -53,6 +53,40 @@ impl Store {
         found(std::fs::read_to_string(self.path(name)))
     }
 
+    /// Names of all profiles, in alphabetical order.
+    pub fn names(&self) -> io::Result<Vec<String>> {
+        let Some(entries) = found(std::fs::read_dir(&self.folder))? else {
+            return Ok(Vec::new());
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let file = entry?.file_name();
+            let name = file.to_str().and_then(|file| file.strip_suffix(".conf"));
+            names.extend(name.filter(|name| valid_name(name)).map(String::from));
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    /// Stores a profile. An existing one with the same name is replaced.
+    pub fn write_profile(&self, name: &str, text: &str) -> io::Result<()> {
+        if !valid_name(name) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.write(self.path(name), text)
+    }
+
+    /// Deletes a profile, and forgets it if it was used last.
+    pub fn remove(&self, name: &str) -> io::Result<()> {
+        if self.last_used()?.as_deref() == Some(name) {
+            found(std::fs::remove_file(self.folder.join(LAST_USED)))?;
+        }
+        if valid_name(name) {
+            found(std::fs::remove_file(self.path(name)))?;
+        }
+        Ok(())
+    }
+
     /// Name of the profile that was used last.
     pub fn last_used(&self) -> io::Result<Option<String>> {
         let name = found(std::fs::read_to_string(self.folder.join(LAST_USED)))?;
@@ -111,7 +145,7 @@ pub mod tests {
     /// A store with one profile.
     pub fn store_with(name: &str, text: &str) -> Store {
         let store = empty_store();
-        store.write(store.path(name), text).unwrap();
+        store.write_profile(name, text).unwrap();
         store
     }
 
@@ -126,6 +160,22 @@ pub mod tests {
         let mode = |path: &PathBuf| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&store.folder), 0o700);
         assert_eq!(mode(&store.folder.join(LAST_USED)), 0o600);
+        std::fs::remove_dir_all(&store.folder).unwrap();
+    }
+
+    #[test]
+    fn profiles_are_listed_and_removed() {
+        let store = store_with("Home", "text");
+        store.write_profile("Example VPN", "other").unwrap();
+        store.set_last_used("Home").unwrap();
+        assert_eq!(store.names().unwrap(), ["Example VPN", "Home"]);
+        assert_eq!(store.read("Home").unwrap().as_deref(), Some("text"));
+
+        store.remove("Home").unwrap();
+        store.remove("Never there").unwrap();
+        assert_eq!(store.names().unwrap(), ["Example VPN"]);
+        assert_eq!(store.last_used().unwrap(), None);
+        assert!(store.write_profile("../x", "text").is_err());
         std::fs::remove_dir_all(&store.folder).unwrap();
     }
 

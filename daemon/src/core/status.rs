@@ -162,6 +162,20 @@ impl Section for TunnelStatus {
     }
 }
 
+/// One entry of `GET /v0/tunnel/profiles`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TunnelProfile {
+    pub name: String,
+    /// Address and port of the server; `None` if the stored profile is damaged.
+    pub server: Option<String>,
+}
+
+/// Body of `GET /v0/tunnel/profiles`. Not a section: it is not part of the status.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TunnelProfiles {
+    pub profiles: Vec<TunnelProfile>,
+}
+
 /// What a network needs so that the daemon can connect to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
