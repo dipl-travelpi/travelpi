@@ -1,0 +1,5 @@
+# Extra input rules for the development Pi only, never for a normal device.
+# Goes to /etc/travelpi/firewall.d/; travelpi.nft includes it inside the chain input.
+
+tcp dport 22 accept                         # SSH on every interface, so nobody is locked out
+iifname "wlan0" tcp dport 3000 accept       # dashboard started by hand
