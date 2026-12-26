@@ -11,7 +11,9 @@ use tokio::sync::watch;
 use crate::core::api::{Api, Commands, Sections, router};
 use crate::core::command::commands;
 use crate::core::reporter::{channel, spawn_module};
-use crate::core::status::{ApStatus, TunnelProfiles, TunnelStatus, UplinkNetworks, UplinkStatus};
+use crate::core::status::{
+    ApStatus, FirewallStatus, TunnelProfiles, TunnelStatus, UplinkNetworks, UplinkStatus,
+};
 use crate::core::{server, simulation};
 
 /// Socket path on the device. The folder is created by systemd.
@@ -73,6 +75,7 @@ async fn main() -> ExitCode {
     let (ap_reporter, ap) = channel::<ApStatus>();
     let (uplink_reporter, uplink) = channel::<UplinkStatus>();
     let (tunnel_reporter, tunnel) = channel::<TunnelStatus>();
+    let (firewall_reporter, firewall) = channel::<FirewallStatus>();
 
     // A section whose reporter is dropped would end the event stream, so the reporters
     // without a module are kept here until the daemon stops.
@@ -81,10 +84,12 @@ async fn main() -> ExitCode {
     let (profiles_sender, profiles) = watch::channel(TunnelProfiles::default());
     let (uplink_commands, uplink_receiver) = commands();
     let (tunnel_commands, tunnel_receiver) = commands();
+    let (firewall_commands, firewall_receiver) = commands();
     // Modules that take commands are entered here.
     let module_commands = Commands {
         uplink: Some(uplink_commands),
         tunnel: Some(tunnel_commands),
+        firewall: Some(firewall_commands),
     };
     if options.simulate {
         tracing::info!("simulation mode");
@@ -95,9 +100,15 @@ async fn main() -> ExitCode {
         spawn_module(tunnel_reporter, move |reporter| {
             simulation::tunnel(reporter, tunnel_receiver.clone(), profiles_sender.clone())
         });
+        spawn_module(firewall_reporter, move |reporter| {
+            simulation::firewall(reporter, firewall_receiver.clone())
+        });
     } else {
         spawn_module(uplink_reporter, move |reporter| {
             modules::uplink::run(reporter, uplink_receiver.clone(), networks_sender.clone())
+        });
+        spawn_module(firewall_reporter, move |reporter| {
+            modules::firewall::run(reporter, firewall_receiver.clone())
         });
         let uplink_section = uplink.clone();
         spawn_module(tunnel_reporter, move |reporter| {
@@ -113,7 +124,12 @@ async fn main() -> ExitCode {
     }
 
     let api = Api {
-        sections: Sections { ap, uplink, tunnel },
+        sections: Sections {
+            ap,
+            uplink,
+            tunnel,
+            firewall,
+        },
         commands: module_commands,
         networks,
         profiles,

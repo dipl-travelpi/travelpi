@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: travelpid API
-  version: 0.5.0
+  version: 0.6.0
   summary: HTTP API of the TravelPi daemon
   description: |
     `travelpid` is the only privileged component of TravelPi. Its clients, the dashboard
@@ -20,7 +20,7 @@ info:
     commands.
 
     **Sections.** The state is split into one section per module: `ap` (own Wi-Fi),
-    `uplink` (internet source) and `tunnel` (encrypted tunnel). A section has the same fields in `GET /v0/status` and in
+    `uplink` (internet source), `tunnel` (encrypted tunnel) and `firewall` (kill switch). A section has the same fields in `GET /v0/status` and in
     the event stream.
 
     **Conventions.**
@@ -68,6 +68,8 @@ tags:
     description: Commands for the internet source
   - name: tunnel
     description: Commands for the encrypted tunnel
+  - name: firewall
+    description: Commands for the kill switch
 
 paths:
   /v0/status:
@@ -116,6 +118,10 @@ paths:
                       state: connected
                       profile: Home
                       error: null
+                    firewall:
+                      state: active
+                      kill_switch: true
+                      error: null
                 failed:
                   summary: Own Wi-Fi running, connecting to the internet source failed
                   value:
@@ -139,6 +145,10 @@ paths:
                       state: failed
                       profile: Home
                       error: VPN server not found
+                    firewall:
+                      state: active
+                      kill_switch: true
+                      error: null
         '500':
           $ref: '#/components/responses/InternalError'
         default:
@@ -153,9 +163,9 @@ paths:
         A stream of Server-Sent Events (SSE) that stays open. Each event carries one whole
         section, never single fields:
 
-        - `event` is the name of the section: `ap`, `uplink` or `tunnel`.
+        - `event` is the name of the section: `ap`, `uplink`, `tunnel` or `firewall`.
         - `data` is the section as JSON, with the same schema as in `GET /v0/status`
-          (`ApStatus`, `UplinkStatus` or `TunnelStatus`), on a single line.
+          (`ApStatus`, `UplinkStatus`, `TunnelStatus` or `FirewallStatus`), on a single line.
 
         Right after connecting, the daemon sends one event for every section with its
         current state. A client therefore does not need `GET /v0/status` first, and after a
@@ -177,7 +187,7 @@ paths:
                 description: |
                   Server-Sent Events as defined in the HTML standard. The `data` of an `ap`
                   event follows `ApStatus`, the `data` of an `uplink` event follows
-                  `UplinkStatus`, and the `data` of a `tunnel` event follows `TunnelStatus`.
+                  `UplinkStatus`, and so on.
               example: |
                 event: ap
                 data: {"interface":"wlan0","state":"running","ssid":"TravelPi","channel":6,"subnet":"10.157.1.0/24","clients":2,"error":null}
@@ -485,6 +495,39 @@ paths:
         default:
           $ref: '#/components/responses/UnexpectedError'
 
+  /v0/firewall/kill_switch:
+    post:
+      operationId: switchKillSwitch
+      tags: [firewall]
+      summary: Switch the kill switch on or off
+      description: |
+        With the kill switch off, the devices reach the internet without encryption while the tunnel
+        is `stopped`. As long as the tunnel is on, their traffic still goes only into the tunnel,
+        also if the server does not answer.
+
+        The kill switch is on again after every restart of the device or of the daemon.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FirewallKillSwitch'
+            example:
+              enabled: true
+      responses:
+        '202':
+          description: The kill switch has been switched.
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '409':
+          $ref: '#/components/responses/NotPossible'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '503':
+          $ref: '#/components/responses/ModuleUnavailable'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+
 components:
   schemas:
     TunnelProfiles:
@@ -612,7 +655,7 @@ components:
     Status:
       type: object
       description: The state of the whole system, one field per section.
-      required: [ap, uplink, tunnel]
+      required: [ap, uplink, tunnel, firewall]
       properties:
         ap:
           $ref: '#/components/schemas/ApStatus'
@@ -620,6 +663,43 @@ components:
           $ref: '#/components/schemas/UplinkStatus'
         tunnel:
           $ref: '#/components/schemas/TunnelStatus'
+        firewall:
+          $ref: '#/components/schemas/FirewallStatus'
+
+    FirewallStatus:
+      type: object
+      description: |
+        Section `firewall`: whether the protection is active. Provided by the `firewall` module, which
+        reads it from the kernel.
+      required: [state, kill_switch, error]
+      properties:
+        state:
+          type: string
+          description: |
+            - `unavailable`: the module has not reported yet
+            - `active`: the rules are loaded
+            - `failed`: the rules are not loaded; `error` says why. The devices may be unprotected.
+          enum: [unavailable, active, failed]
+        kill_switch:
+          type: [boolean, 'null']
+          description: |
+            `true`: the devices reach the internet only through the tunnel. `false`: without a tunnel
+            their traffic leaves unencrypted. `null` while unknown; clients never show that as
+            protected.
+        error:
+          type: [string, 'null']
+          description: |
+            Short reason, in English. Set when `state` is `failed`, otherwise `null`.
+          examples: [ruleset is not loaded]
+
+    FirewallKillSwitch:
+      type: object
+      description: The new state of the kill switch.
+      required: [enabled]
+      additionalProperties: false
+      properties:
+        enabled:
+          type: boolean
 
     TunnelStatus:
       type: object

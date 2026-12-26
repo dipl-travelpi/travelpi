@@ -162,6 +162,44 @@ impl Section for TunnelStatus {
     }
 }
 
+/// Whether the ruleset of the firewall is loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FirewallState {
+    Unavailable,
+    Active,
+    Failed,
+}
+
+/// Section `firewall`: the ruleset and the kill switch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FirewallStatus {
+    pub state: FirewallState,
+    /// `None` while it is unknown. Never shown as on without having been read.
+    pub kill_switch: Option<bool>,
+    pub error: Option<String>,
+}
+
+impl Section for FirewallStatus {
+    const NAME: &'static str = "firewall";
+
+    fn initial() -> Self {
+        FirewallStatus {
+            state: FirewallState::Unavailable,
+            kill_switch: None,
+            error: None,
+        }
+    }
+
+    fn stopped(&self) -> Self {
+        FirewallStatus {
+            state: FirewallState::Failed,
+            error: Some(MODULE_STOPPED.to_string()),
+            ..FirewallStatus::initial()
+        }
+    }
+}
+
 /// One entry of `GET /v0/tunnel/profiles`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TunnelProfile {
@@ -208,6 +246,7 @@ pub struct Status {
     pub ap: ApStatus,
     pub uplink: UplinkStatus,
     pub tunnel: TunnelStatus,
+    pub firewall: FirewallStatus,
 }
 
 /// Body of every error response.
@@ -267,6 +306,10 @@ mod tests {
             (
                 "TunnelStatus",
                 serde_json::to_value(TunnelStatus::initial()).unwrap(),
+            ),
+            (
+                "FirewallStatus",
+                serde_json::to_value(FirewallStatus::initial()).unwrap(),
             ),
         ];
         for (schema, value) in cases {

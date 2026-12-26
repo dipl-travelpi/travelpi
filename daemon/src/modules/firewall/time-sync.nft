@@ -1,0 +1,7 @@
+# Lets the time service look up the names of its servers without the tunnel.
+# Goes to /etc/travelpi/firewall.d/output/; travelpi.nft includes it inside the chain output.
+#
+# It is a file of its own because of the user name: if the user did not exist, nft would refuse
+# the whole ruleset. Install it only where systemd-timesyncd is installed.
+
+meta skuid "systemd-timesync" meta l4proto { tcp, udp } th dport 53 accept

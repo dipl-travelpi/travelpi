@@ -15,12 +15,12 @@ use tokio_stream::wrappers::WatchStream;
 use tokio_stream::{Stream, StreamExt};
 
 use crate::core::command::{
-    AddProfile, CommandError, CommandSender, ConnectRequest, ConnectTunnel, ForgetRequest,
-    RemoveProfile, TunnelCommand, UplinkCommand,
+    AddProfile, CommandError, CommandSender, ConnectRequest, ConnectTunnel, FirewallCommand,
+    ForgetRequest, KillSwitch, RemoveProfile, TunnelCommand, UplinkCommand,
 };
 use crate::core::status::{
-    ApStatus, ErrorBody, Section, Status, TunnelProfiles, TunnelStatus, UplinkNetworks,
-    UplinkStatus,
+    ApStatus, ErrorBody, FirewallStatus, Section, Status, TunnelProfiles, TunnelStatus,
+    UplinkNetworks, UplinkStatus,
 };
 
 /// Interval of the `: keep-alive` comment in the event stream.
@@ -43,6 +43,7 @@ pub struct Sections {
     pub ap: watch::Receiver<ApStatus>,
     pub uplink: watch::Receiver<UplinkStatus>,
     pub tunnel: watch::Receiver<TunnelStatus>,
+    pub firewall: watch::Receiver<FirewallStatus>,
 }
 
 /// Where the commands of each module go. `None` if the module takes no commands yet.
@@ -50,6 +51,7 @@ pub struct Sections {
 pub struct Commands {
     pub uplink: Option<CommandSender<UplinkCommand>>,
     pub tunnel: Option<CommandSender<TunnelCommand>>,
+    pub firewall: Option<CommandSender<FirewallCommand>>,
 }
 
 pub fn router(api: Api) -> Router {
@@ -66,6 +68,7 @@ pub fn router(api: Api) -> Router {
         .route("/v0/tunnel/profiles", get(get_profiles))
         .route("/v0/tunnel/add_profile", post(add_profile))
         .route("/v0/tunnel/remove_profile", post(remove_profile))
+        .route("/v0/firewall/kill_switch", post(switch_kill_switch))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(api)
@@ -76,6 +79,7 @@ async fn get_status(State(Api { sections, .. }): State<Api>) -> Json<Status> {
         ap: sections.ap.borrow().clone(),
         uplink: sections.uplink.borrow().clone(),
         tunnel: sections.tunnel.borrow().clone(),
+        firewall: sections.firewall.borrow().clone(),
     })
 }
 
@@ -87,7 +91,8 @@ async fn get_events(
     let ap = WatchStream::new(sections.ap).map(to_event);
     let uplink = WatchStream::new(sections.uplink).map(to_event);
     let tunnel = WatchStream::new(sections.tunnel).map(to_event);
-    Sse::new(ap.merge(uplink).merge(tunnel))
+    let firewall = WatchStream::new(sections.firewall).map(to_event);
+    Sse::new(ap.merge(uplink).merge(tunnel).merge(firewall))
         .keep_alive(KeepAlive::new().interval(KEEP_ALIVE).text(" keep-alive"))
 }
 
@@ -179,6 +184,16 @@ async fn remove_profile(
     give(api.commands.tunnel, TunnelCommand::RemoveProfile(request)).await
 }
 
+async fn switch_kill_switch(
+    State(api): State<Api>,
+    body: Result<Json<KillSwitch>, JsonRejection>,
+) -> Response {
+    let Ok(Json(request)) = body else {
+        return invalid_request("The body does not fit this endpoint");
+    };
+    give(api.commands.firewall, FirewallCommand::KillSwitch(request)).await
+}
+
 /// Hands a command to its module and turns the answer into a response.
 async fn give<C>(module: Option<CommandSender<C>>, command: C) -> Response {
     let Some(module) = module else {
@@ -249,6 +264,7 @@ mod tests {
             ap: channel().1,
             uplink: channel().1,
             tunnel: channel().1,
+            firewall: channel().1,
         }
     }
 
