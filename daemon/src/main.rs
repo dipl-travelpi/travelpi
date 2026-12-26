@@ -11,7 +11,7 @@ use tokio::sync::watch;
 use crate::core::api::{Api, Commands, Sections, router};
 use crate::core::command::commands;
 use crate::core::reporter::{channel, spawn_module};
-use crate::core::status::{ApStatus, TunnelStatus, UplinkNetworks, UplinkStatus};
+use crate::core::status::{ApStatus, TunnelProfiles, TunnelStatus, UplinkNetworks, UplinkStatus};
 use crate::core::{server, simulation};
 
 /// Socket path on the device. The folder is created by systemd.
@@ -78,6 +78,7 @@ async fn main() -> ExitCode {
     // without a module are kept here until the daemon stops.
     let mut unused_reporters = None;
     let (networks_sender, networks) = watch::channel(UplinkNetworks::default());
+    let (profiles_sender, profiles) = watch::channel(TunnelProfiles::default());
     let (uplink_commands, uplink_receiver) = commands();
     let (tunnel_commands, tunnel_receiver) = commands();
     // Modules that take commands are entered here.
@@ -92,7 +93,7 @@ async fn main() -> ExitCode {
             simulation::uplink(reporter, uplink_receiver.clone(), networks_sender.clone())
         });
         spawn_module(tunnel_reporter, move |reporter| {
-            simulation::tunnel(reporter, tunnel_receiver.clone())
+            simulation::tunnel(reporter, tunnel_receiver.clone(), profiles_sender.clone())
         });
     } else {
         spawn_module(uplink_reporter, move |reporter| {
@@ -100,7 +101,12 @@ async fn main() -> ExitCode {
         });
         let uplink_section = uplink.clone();
         spawn_module(tunnel_reporter, move |reporter| {
-            modules::tunnel::run(reporter, tunnel_receiver.clone(), uplink_section.clone())
+            modules::tunnel::run(
+                reporter,
+                tunnel_receiver.clone(),
+                uplink_section.clone(),
+                profiles_sender.clone(),
+            )
         });
         // The module ap (Lukas) is started here once it exists.
         unused_reporters = Some(ap_reporter);
@@ -110,6 +116,7 @@ async fn main() -> ExitCode {
         sections: Sections { ap, uplink, tunnel },
         commands: module_commands,
         networks,
+        profiles,
     };
     let result = server::serve(router(api), &options.socket).await;
     drop(unused_reporters);

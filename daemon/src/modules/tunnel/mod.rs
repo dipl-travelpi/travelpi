@@ -18,7 +18,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::core::command::{CommandReceiver, Request, TunnelCommand};
 use crate::core::reporter::Reporter;
-use crate::core::status::{TunnelState, TunnelStatus, UplinkStatus};
+use crate::core::status::{TunnelProfile, TunnelProfiles, TunnelState, TunnelStatus, UplinkStatus};
 use profile::Profile;
 use store::Store;
 use wireguard::{System, WireGuard};
@@ -49,8 +49,9 @@ pub async fn run(
     reporter: Reporter<TunnelStatus>,
     commands: CommandReceiver<TunnelCommand>,
     uplink: watch::Receiver<UplinkStatus>,
+    profiles: watch::Sender<TunnelProfiles>,
 ) {
-    let tunnel = Tunnel::new(reporter, uplink, Store::default(), WireGuard);
+    let tunnel = Tunnel::new(reporter, uplink, profiles, Store::default(), WireGuard);
     tunnel.run(commands).await;
 }
 
@@ -59,6 +60,7 @@ struct Tunnel<S> {
     store: Store,
     reporter: Reporter<TunnelStatus>,
     uplink: watch::Receiver<UplinkStatus>,
+    profiles: watch::Sender<TunnelProfiles>,
     /// The profile the tunnel is to be connected with; `None` if it is switched off.
     wanted: Option<(String, Profile)>,
     phase: Phase,
@@ -81,6 +83,7 @@ impl<S: System> Tunnel<S> {
     fn new(
         reporter: Reporter<TunnelStatus>,
         uplink: watch::Receiver<UplinkStatus>,
+        profiles: watch::Sender<TunnelProfiles>,
         store: Store,
         system: S,
     ) -> Self {
@@ -89,6 +92,7 @@ impl<S: System> Tunnel<S> {
             store,
             reporter,
             uplink,
+            profiles,
             wanted: None,
             phase: Phase::Down {
                 next_try: Instant::now(),
@@ -100,6 +104,7 @@ impl<S: System> Tunnel<S> {
     async fn run(mut self, commands: CommandReceiver<TunnelCommand>) {
         // A tunnel of an earlier run of the daemon is not taken over.
         self.take_down().await;
+        self.list_profiles();
         self.start_last_used();
         let mut address = self.uplink.borrow_and_update().ipv4;
         loop {
@@ -135,6 +140,53 @@ impl<S: System> Tunnel<S> {
                 self.report(TunnelState::Failed, Some(NOT_READABLE));
             }
         }
+    }
+
+    fn list_profiles(&self) {
+        let names = self.store.names().unwrap_or_else(|error| {
+            tracing::warn!(%error, "cannot list the profiles");
+            Vec::new()
+        });
+        let entry = |name: String| {
+            let endpoint = self.load(&name).ok().map(|profile| profile.endpoint);
+            TunnelProfile {
+                name,
+                server: endpoint.map(|e| format!("{}:{}", e.host, e.port)),
+            }
+        };
+        self.profiles.send_replace(TunnelProfiles {
+            profiles: names.into_iter().map(entry).collect(),
+        });
+    }
+
+    /// Checks and stores a new profile.
+    fn add_profile(&self, name: &str, text: &str) -> Result<(), &'static str> {
+        if !store::valid_name(name) {
+            return Err(
+                "the name may have up to 32 letters, digits, spaces and the characters - _ .",
+            );
+        }
+        profile::parse(text)?;
+        if !matches!(self.store.read(name), Ok(None)) {
+            return Err("there is already a profile with this name");
+        }
+        self.store.write_profile(name, text).map_err(|error| {
+            tracing::warn!(%error, "cannot store a profile");
+            "the profile could not be stored"
+        })
+    }
+
+    fn remove_profile(&self, name: &str) -> Result<(), &'static str> {
+        if self.wanted.as_ref().is_some_and(|(used, _)| used == name) {
+            return Err("the profile is in use");
+        }
+        if !matches!(self.store.read(name), Ok(Some(_))) {
+            return Err("no such profile");
+        }
+        self.store.remove(name).map_err(|error| {
+            tracing::warn!(%error, "cannot delete a profile");
+            "the profile could not be deleted"
+        })
     }
 
     fn load(&self, name: &str) -> Result<Profile, &'static str> {
@@ -279,6 +331,21 @@ impl<S: System> Tunnel<S> {
                 self.start_over();
                 self.report(TunnelState::Stopped, None);
             }
+            // These two are done before the answer, so the answer is the result.
+            TunnelCommand::AddProfile(add) => {
+                match self.add_profile(&add.name, add.config.expose()) {
+                    Ok(()) => request.accept(),
+                    Err(reason) => request.reject(reason),
+                }
+                self.list_profiles();
+            }
+            TunnelCommand::RemoveProfile(remove) => {
+                match self.remove_profile(&remove.name) {
+                    Ok(()) => request.accept(),
+                    Err(reason) => request.reject(reason),
+                }
+                self.list_profiles();
+            }
         }
     }
 }
@@ -288,7 +355,9 @@ mod tests {
     use super::profile::{Endpoint, tests::EXAMPLE};
     use super::store::tests::store_with;
     use super::*;
-    use crate::core::command::{CommandError, CommandSender, ConnectTunnel, commands};
+    use crate::core::command::{
+        AddProfile, CommandError, CommandSender, ConnectTunnel, RemoveProfile, Secret, commands,
+    };
     use crate::core::reporter::channel;
     use crate::core::status::Section;
     use std::net::{Ipv4Addr, SocketAddrV4};
@@ -344,6 +413,7 @@ mod tests {
         sender: CommandSender<TunnelCommand>,
         status: watch::Receiver<TunnelStatus>,
         uplink: Reporter<UplinkStatus>,
+        profiles: watch::Receiver<TunnelProfiles>,
     }
 
     fn start(fake: Fake, last_used: Option<&str>) -> Running {
@@ -355,13 +425,15 @@ mod tests {
         let (reporter, status) = channel::<TunnelStatus>();
         let (uplink, uplink_section) = channel::<UplinkStatus>();
         let (sender, receiver) = commands();
-        let tunnel = Tunnel::new(reporter, uplink_section, store, fake.clone());
+        let (list, profiles) = watch::channel(TunnelProfiles::default());
+        let tunnel = Tunnel::new(reporter, uplink_section, list, store, fake.clone());
         tokio::spawn(tunnel.run(receiver));
         Running {
             fake,
             sender,
             status,
             uplink,
+            profiles,
         }
     }
 
@@ -436,6 +508,43 @@ mod tests {
             state_after(&running, 3).await,
             (TunnelState::Connected, None)
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn profiles_are_added_and_removed() {
+        let running = start(answering(1), Some("Home"));
+        state_after(&running, 3).await;
+        let add = |name: &str, text: &str| {
+            running.sender.send(TunnelCommand::AddProfile(AddProfile {
+                name: name.into(),
+                config: Secret::new(text.into()),
+            }))
+        };
+        let remove = |name: &str| {
+            let name = name.to_string();
+            running
+                .sender
+                .send(TunnelCommand::RemoveProfile(RemoveProfile { name }))
+        };
+        let names = || -> Vec<String> {
+            let list = running.profiles.borrow();
+            list.profiles.iter().map(|p| p.name.clone()).collect()
+        };
+
+        assert_eq!(add("Work", EXAMPLE).await, Ok(()));
+        assert_eq!(names(), ["Home", "Work"]);
+        let server = running.profiles.borrow().profiles[1].server.clone();
+        assert_eq!(server.as_deref(), Some("vpn.example.org:51820"));
+
+        // An existing profile is not replaced by accident, and a wrong one is not stored.
+        assert!(add("Home", EXAMPLE).await.is_err());
+        assert!(add("Bad", "text").await.is_err());
+        assert!(add("../Bad", EXAMPLE).await.is_err());
+        let in_use = Err(CommandError::Rejected("the profile is in use"));
+        assert_eq!(remove("Home").await, in_use);
+        assert_eq!(remove("Work").await, Ok(()));
+        assert!(remove("Work").await.is_err());
+        assert_eq!(names(), ["Home"]);
     }
 
     #[tokio::test(start_paused = true)]

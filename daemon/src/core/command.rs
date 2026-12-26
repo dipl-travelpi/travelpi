@@ -138,6 +138,24 @@ pub enum UplinkCommand {
 pub enum TunnelCommand {
     Connect(ConnectTunnel),
     Disconnect,
+    AddProfile(AddProfile),
+    RemoveProfile(RemoveProfile),
+}
+
+/// Body of `POST /v0/tunnel/add_profile`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddProfile {
+    pub name: String,
+    /// The WireGuard configuration file. It contains the private key.
+    pub config: Secret,
+}
+
+/// Body of `POST /v0/tunnel/remove_profile`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveProfile {
+    pub name: String,
 }
 
 /// Body of `POST /v0/tunnel/connect`.

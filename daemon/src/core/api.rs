@@ -15,11 +15,12 @@ use tokio_stream::wrappers::WatchStream;
 use tokio_stream::{Stream, StreamExt};
 
 use crate::core::command::{
-    CommandError, CommandSender, ConnectRequest, ConnectTunnel, ForgetRequest, TunnelCommand,
-    UplinkCommand,
+    AddProfile, CommandError, CommandSender, ConnectRequest, ConnectTunnel, ForgetRequest,
+    RemoveProfile, TunnelCommand, UplinkCommand,
 };
 use crate::core::status::{
-    ApStatus, ErrorBody, Section, Status, TunnelStatus, UplinkNetworks, UplinkStatus,
+    ApStatus, ErrorBody, Section, Status, TunnelProfiles, TunnelStatus, UplinkNetworks,
+    UplinkStatus,
 };
 
 /// Interval of the `: keep-alive` comment in the event stream.
@@ -32,6 +33,8 @@ pub struct Api {
     pub commands: Commands,
     /// Networks the uplink can connect to. Read on request only, not part of the status.
     pub networks: watch::Receiver<UplinkNetworks>,
+    /// Stored VPN profiles, without their keys.
+    pub profiles: watch::Receiver<TunnelProfiles>,
 }
 
 /// Latest value of every section.
@@ -60,6 +63,9 @@ pub fn router(api: Api) -> Router {
         .route("/v0/uplink/forget", post(forget_uplink))
         .route("/v0/tunnel/connect", post(connect_tunnel))
         .route("/v0/tunnel/disconnect", post(disconnect_tunnel))
+        .route("/v0/tunnel/profiles", get(get_profiles))
+        .route("/v0/tunnel/add_profile", post(add_profile))
+        .route("/v0/tunnel/remove_profile", post(remove_profile))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(api)
@@ -149,6 +155,30 @@ async fn disconnect_tunnel(State(api): State<Api>) -> Response {
     give(api.commands.tunnel, TunnelCommand::Disconnect).await
 }
 
+async fn get_profiles(State(api): State<Api>) -> Json<TunnelProfiles> {
+    Json(api.profiles.borrow().clone())
+}
+
+async fn add_profile(
+    State(api): State<Api>,
+    body: Result<Json<AddProfile>, JsonRejection>,
+) -> Response {
+    let Ok(Json(request)) = body else {
+        return invalid_request("The body does not fit this endpoint");
+    };
+    give(api.commands.tunnel, TunnelCommand::AddProfile(request)).await
+}
+
+async fn remove_profile(
+    State(api): State<Api>,
+    body: Result<Json<RemoveProfile>, JsonRejection>,
+) -> Response {
+    let Ok(Json(request)) = body else {
+        return invalid_request("The body does not fit this endpoint");
+    };
+    give(api.commands.tunnel, TunnelCommand::RemoveProfile(request)).await
+}
+
 /// Hands a command to its module and turns the answer into a response.
 async fn give<C>(module: Option<CommandSender<C>>, command: C) -> Response {
     let Some(module) = module else {
@@ -208,6 +238,7 @@ mod tests {
             sections,
             commands,
             networks,
+            profiles: watch::channel(TunnelProfiles::default()).1,
         };
         (router(api), ap_reporter)
     }
@@ -244,6 +275,7 @@ mod tests {
                 ..Commands::default()
             },
             networks: no_networks(),
+            profiles: watch::channel(TunnelProfiles::default()).1,
         })
     }
 

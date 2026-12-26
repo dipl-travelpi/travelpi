@@ -16,8 +16,8 @@ use crate::core::command::{
 };
 use crate::core::reporter::Reporter;
 use crate::core::status::{
-    ApState, ApStatus, Section, Security, TunnelState, TunnelStatus, UplinkNetwork, UplinkNetworks,
-    UplinkState, UplinkStatus,
+    ApState, ApStatus, Section, Security, TunnelProfile, TunnelProfiles, TunnelState, TunnelStatus,
+    UplinkNetwork, UplinkNetworks, UplinkState, UplinkStatus,
 };
 
 /// Simulated own Wi-Fi: starts, then runs with a number of devices that changes every 10 s.
@@ -264,7 +264,19 @@ async fn uplink_demo(reporter: &Reporter<UplinkStatus>) {
 const SILENT_PROFILE: &str = "Broken";
 
 /// Simulated tunnel: connects with the profile used last, then does what it is told.
-pub async fn tunnel(reporter: Reporter<TunnelStatus>, commands: CommandReceiver<TunnelCommand>) {
+pub async fn tunnel(
+    reporter: Reporter<TunnelStatus>,
+    commands: CommandReceiver<TunnelCommand>,
+    profiles: watch::Sender<TunnelProfiles>,
+) {
+    let entry = |name: &str| TunnelProfile {
+        name: name.into(),
+        server: Some("vpn.example.org:51820".into()),
+    };
+    profiles.send_replace(TunnelProfiles {
+        profiles: vec![entry(SILENT_PROFILE), entry("Home")],
+    });
+    let known = |name: &str| profiles.borrow().profiles.iter().any(|p| p.name == name);
     let mut profile = Some("Home".to_string());
     let mut last_used = "Home".to_string();
     loop {
@@ -274,10 +286,29 @@ pub async fn tunnel(reporter: Reporter<TunnelStatus>, commands: CommandReceiver<
         };
         match request.command.clone() {
             TunnelCommand::Connect(connect) => {
-                last_used = connect.profile.unwrap_or(last_used);
+                let name = connect.profile.unwrap_or(last_used.clone());
+                if !known(&name) {
+                    request.reject("no such profile");
+                    continue;
+                }
+                last_used = name;
                 profile = Some(last_used.clone());
             }
             TunnelCommand::Disconnect => profile = None,
+            TunnelCommand::AddProfile(add) => {
+                if known(&add.name) {
+                    request.reject("there is already a profile with this name");
+                    continue;
+                }
+                profiles.send_modify(|list| list.profiles.push(entry(&add.name)));
+            }
+            TunnelCommand::RemoveProfile(remove) => {
+                if profile.as_ref() == Some(&remove.name) {
+                    request.reject("the profile is in use");
+                    continue;
+                }
+                profiles.send_modify(|list| list.profiles.retain(|p| p.name != remove.name));
+            }
         }
         request.accept();
     }
