@@ -8,11 +8,14 @@
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
+use tokio::sync::watch;
 use tokio::time::sleep;
 
 use crate::core::command::{CommandReceiver, ConnectRequest, Request, UplinkCommand};
 use crate::core::reporter::Reporter;
-use crate::core::status::{ApState, ApStatus, Section, UplinkState, UplinkStatus};
+use crate::core::status::{
+    ApState, ApStatus, Section, Security, UplinkNetwork, UplinkNetworks, UplinkState, UplinkStatus,
+};
 
 /// Simulated own Wi-Fi: starts, then runs with a number of devices that changes every 10 s.
 pub async fn ap(reporter: Reporter<ApStatus>) {
@@ -45,34 +48,96 @@ pub async fn ap(reporter: Reporter<ApStatus>) {
 const WRONG_PASSWORD: &str = "wrong-password";
 
 /// Simulated internet source. It goes through all five states by itself until the first
-/// command arrives; from then on it does only what it is told.
-pub async fn uplink(reporter: Reporter<UplinkStatus>, commands: CommandReceiver<UplinkCommand>) {
+/// command to connect or disconnect arrives; from then on it does only what it is told.
+pub async fn uplink(
+    reporter: Reporter<UplinkStatus>,
+    commands: CommandReceiver<UplinkCommand>,
+    networks: watch::Sender<UplinkNetworks>,
+) {
+    networks.send_replace(simulated_networks());
     let mut request = tokio::select! {
-        request = first_command(&reporter, &commands) => request,
+        request = connection_command(&reporter, &commands, &networks) => request,
         () = uplink_demo(&reporter) => return,
     };
     loop {
         // A new command interrupts the one before.
         let command = accept(request);
+        let next = connection_command(&reporter, &commands, &networks);
+        tokio::pin!(next);
         request = tokio::select! {
-            request = commands.recv() => request,
-            () = follow(&reporter, command) => commands.recv().await,
+            request = &mut next => request,
+            () = follow(&reporter, &networks, command) => next.await,
         };
     }
 }
 
-/// Waits for the first command the module can carry out. Without an adapter it can do nothing.
-async fn first_command(
+/// Waits for the next command to connect or disconnect, and meanwhile takes care of the list of
+/// networks. Without an adapter the module can do nothing.
+async fn connection_command(
     reporter: &Reporter<UplinkStatus>,
     commands: &CommandReceiver<UplinkCommand>,
+    networks: &watch::Sender<UplinkNetworks>,
 ) -> Request<UplinkCommand> {
     loop {
         let request = commands.recv().await;
-        if reporter.current().state != UplinkState::Unavailable {
-            return request;
+        if reporter.current().state == UplinkState::Unavailable {
+            request.reject("Wi-Fi adapter is not ready");
+            continue;
         }
-        request.reject("Wi-Fi adapter is not ready");
+        match request.command.clone() {
+            UplinkCommand::Connect(_) | UplinkCommand::Disconnect => return request,
+            UplinkCommand::Scan => {
+                request.accept();
+                networks.send_modify(|n| n.scanning = true);
+                let networks = networks.clone();
+                tokio::spawn(async move {
+                    sleep(Duration::from_secs(3)).await;
+                    networks.send_modify(|n| n.scanning = false);
+                });
+            }
+            UplinkCommand::Forget(forget) => {
+                if set_saved(networks, &forget.ssid, false) {
+                    request.accept();
+                } else {
+                    request.reject("network is not stored");
+                }
+            }
+        }
     }
+}
+
+/// Made-up networks, one of every kind.
+fn simulated_networks() -> UplinkNetworks {
+    let network = |ssid: &str, signal, security, saved| UplinkNetwork {
+        ssid: ssid.into(),
+        signal,
+        security,
+        saved,
+    };
+    UplinkNetworks {
+        scanning: false,
+        networks: vec![
+            network("Hotel-Guest", Some(70), Security::Password, true),
+            network("Cafe", Some(52), Security::Password, false),
+            network("Airport-Free", Some(38), Security::Open, false),
+            network("University", Some(21), Security::Unsupported, false),
+            network("Phone-Hotspot", None, Security::Password, true),
+        ],
+    }
+}
+
+/// Changes `saved` of one network. Returns whether there was something to change.
+fn set_saved(networks: &watch::Sender<UplinkNetworks>, ssid: &str, saved: bool) -> bool {
+    networks.send_if_modified(|list| {
+        let entry = list.networks.iter_mut().find(|n| n.ssid == ssid);
+        match entry {
+            Some(network) if network.saved != saved => {
+                network.saved = saved;
+                true
+            }
+            _ => false,
+        }
+    })
 }
 
 fn accept(request: Request<UplinkCommand>) -> UplinkCommand {
@@ -82,10 +147,16 @@ fn accept(request: Request<UplinkCommand>) -> UplinkCommand {
 }
 
 /// Carries out one command. The result is visible in the section only.
-async fn follow(reporter: &Reporter<UplinkStatus>, command: UplinkCommand) {
+async fn follow(
+    reporter: &Reporter<UplinkStatus>,
+    networks: &watch::Sender<UplinkNetworks>,
+    command: UplinkCommand,
+) {
     let ConnectRequest { ssid, password } = match command {
         UplinkCommand::Connect(request) => request,
         UplinkCommand::Disconnect => return reporter.set(uplink_base()),
+        // Answered in `connection_command`.
+        UplinkCommand::Scan | UplinkCommand::Forget(_) => return,
     };
     let connecting = UplinkStatus {
         state: UplinkState::Connecting,
@@ -109,6 +180,9 @@ async fn follow(reporter: &Reporter<UplinkStatus>, command: UplinkCommand) {
         ipv4: Some(ADDRESS),
         ..connecting
     };
+    if let Some(ssid) = &connected.ssid {
+        set_saved(networks, ssid, true);
+    }
     reporter.set(connected.clone());
     sleep(Duration::from_secs(1)).await;
     reporter.set(UplinkStatus {
@@ -186,7 +260,7 @@ async fn uplink_demo(reporter: &Reporter<UplinkStatus>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::command::{CommandError, commands};
+    use crate::core::command::{CommandError, ForgetRequest, commands};
     use crate::core::reporter::{channel, spawn_module};
     use serde_json::json;
 
@@ -199,7 +273,14 @@ mod tests {
     async fn uplink_follows_commands() {
         let (reporter, mut status) = channel::<UplinkStatus>();
         let (sender, receiver) = commands();
-        spawn_module(reporter, move |reporter| uplink(reporter, receiver.clone()));
+        let (sender_networks, networks) = watch::channel(UplinkNetworks::default());
+        spawn_module(reporter, move |reporter| {
+            uplink(reporter, receiver.clone(), sender_networks.clone())
+        });
+        let saved = |ssid: &str| {
+            let list = networks.borrow();
+            list.networks.iter().any(|n| n.ssid == ssid && n.saved)
+        };
 
         let too_early = sender.send(UplinkCommand::Disconnect).await;
         let reason = CommandError::Rejected("Wi-Fi adapter is not ready");
@@ -213,6 +294,22 @@ mod tests {
             .unwrap();
         let connected = status.wait_for(|s| s.internet == Some(true)).await;
         assert_eq!(connected.unwrap().ssid.as_deref(), Some("Cafe"));
+
+        assert!(saved("Cafe"));
+        let forget = ForgetRequest {
+            ssid: "Cafe".into(),
+        };
+        sender
+            .send(UplinkCommand::Forget(forget.clone()))
+            .await
+            .unwrap();
+        assert!(!saved("Cafe"));
+        assert!(sender.send(UplinkCommand::Forget(forget)).await.is_err());
+
+        sender.send(UplinkCommand::Scan).await.unwrap();
+        assert!(networks.borrow().scanning);
+        sleep(Duration::from_secs(4)).await;
+        assert!(!networks.borrow().scanning);
 
         // It stays that way: the demo has ended.
         sleep(Duration::from_secs(600)).await;

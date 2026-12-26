@@ -19,6 +19,8 @@ pub struct Device {
     pub ipv4: Option<Ipv4Addr>,
     /// Result of the IPv4 connectivity check (`NMConnectivityState`).
     pub connectivity: u32,
+    /// When the last scan ended, in milliseconds since the start of the system; -1 for never.
+    pub last_scan: i64,
 }
 
 // Device states of NetworkManager (`NMDeviceState`), only those that need a name here.
@@ -128,6 +130,7 @@ mod tests {
             strength: Some(72),
             ipv4: Some(Ipv4Addr::new(192, 0, 2, 15)),
             connectivity: CONNECTIVITY_FULL,
+            last_scan: 1000,
         }
     }
 

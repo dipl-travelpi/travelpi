@@ -129,6 +129,28 @@ pub fn commands<C>() -> (CommandSender<C>, CommandReceiver<C>) {
 pub enum UplinkCommand {
     Connect(ConnectRequest),
     Disconnect,
+    Scan,
+    Forget(ForgetRequest),
+}
+
+/// Body of `POST /v0/uplink/forget`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForgetRequest {
+    pub ssid: String,
+}
+
+impl ForgetRequest {
+    pub fn check(&self) -> Result<(), &'static str> {
+        check_ssid(&self.ssid)
+    }
+}
+
+fn check_ssid(ssid: &str) -> Result<(), &'static str> {
+    if ssid.is_empty() || ssid.len() > 32 {
+        return Err("ssid must be 1 to 32 bytes long");
+    }
+    Ok(())
 }
 
 /// Body of `POST /v0/uplink/connect`.
@@ -136,7 +158,7 @@ pub enum UplinkCommand {
 #[serde(deny_unknown_fields)]
 pub struct ConnectRequest {
     pub ssid: String,
-    /// `None` for an open network.
+    /// `None` for an open network and for a stored one.
     pub password: Option<Secret>,
 }
 
@@ -144,9 +166,7 @@ impl ConnectRequest {
     /// Checks the limits of the Wi-Fi standard: a name of 1 to 32 bytes, a password of 8 to
     /// 63 printable ASCII characters.
     pub fn check(&self) -> Result<(), &'static str> {
-        if self.ssid.is_empty() || self.ssid.len() > 32 {
-            return Err("ssid must be 1 to 32 bytes long");
-        }
+        check_ssid(&self.ssid)?;
         if let Some(password) = &self.password {
             let password = password.expose();
             let printable = password.bytes().all(|b| (b' '..=b'~').contains(&b));
