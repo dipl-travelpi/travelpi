@@ -6,10 +6,12 @@ mod modules;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use tokio::sync::watch;
+
 use crate::core::api::{Api, Commands, Sections, router};
 use crate::core::command::commands;
 use crate::core::reporter::{channel, spawn_module};
-use crate::core::status::{ApStatus, UplinkStatus};
+use crate::core::status::{ApStatus, UplinkNetworks, UplinkStatus};
 use crate::core::{server, simulation};
 
 /// Socket path on the device. The folder is created by systemd.
@@ -74,18 +76,22 @@ async fn main() -> ExitCode {
     // A section whose reporter is dropped would end the event stream, so the reporters
     // without a module are kept here until the daemon stops.
     let mut unused_reporters = None;
+    let (networks_sender, networks) = watch::channel(UplinkNetworks::default());
+    let (uplink_commands, uplink_receiver) = commands();
     // Modules that take commands are entered here.
-    let mut module_commands = Commands::default();
+    let module_commands = Commands {
+        uplink: Some(uplink_commands),
+    };
     if options.simulate {
         tracing::info!("simulation mode");
         spawn_module(ap_reporter, simulation::ap);
-        let (sender, receiver) = commands();
-        module_commands.uplink = Some(sender);
         spawn_module(uplink_reporter, move |reporter| {
-            simulation::uplink(reporter, receiver.clone())
+            simulation::uplink(reporter, uplink_receiver.clone(), networks_sender.clone())
         });
     } else {
-        spawn_module(uplink_reporter, modules::uplink::run);
+        spawn_module(uplink_reporter, move |reporter| {
+            modules::uplink::run(reporter, uplink_receiver.clone(), networks_sender.clone())
+        });
         // The module ap (Lukas) is started here once it exists.
         unused_reporters = Some(ap_reporter);
     }
@@ -93,6 +99,7 @@ async fn main() -> ExitCode {
     let api = Api {
         sections: Sections { ap, uplink },
         commands: module_commands,
+        networks,
     };
     let result = server::serve(router(api), &options.socket).await;
     drop(unused_reporters);

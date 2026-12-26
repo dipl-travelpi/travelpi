@@ -122,6 +122,32 @@ impl Section for UplinkStatus {
     }
 }
 
+/// What a network needs so that the daemon can connect to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Security {
+    Open,
+    Password,
+    Unsupported,
+}
+
+/// One entry of `GET /v0/uplink/networks`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UplinkNetwork {
+    pub ssid: String,
+    /// `None` for a stored network that is not in range.
+    pub signal: Option<u8>,
+    pub security: Security,
+    pub saved: bool,
+}
+
+/// Body of `GET /v0/uplink/networks`. Not a section: it is not part of the status.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct UplinkNetworks {
+    pub scanning: bool,
+    pub networks: Vec<UplinkNetwork>,
+}
+
 /// Body of `GET /v0/status`: one field per section.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Status {
@@ -215,6 +241,15 @@ mod tests {
                 serde_json::from_value(example["value"].clone()).unwrap();
             assert_eq!(request.check(), Ok(()), "example {name}");
         }
+    }
+
+    #[test]
+    fn network_example_fits_the_contract() {
+        let doc: Value = serde_norway::from_str(OPENAPI).unwrap();
+        let body = &doc["paths"]["/v0/uplink/networks"]["get"]["responses"]["200"]["content"]["application/json"];
+        let example = &body["examples"]["found"]["value"];
+        let parsed: UplinkNetworks = serde_json::from_value(example.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), *example);
     }
 
     #[test]

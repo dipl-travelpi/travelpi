@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: travelpid API
-  version: 0.2.0
+  version: 0.3.0
   summary: HTTP API of the TravelPi daemon
   description: |
     `travelpid` is the only privileged component of TravelPi. Its clients, the dashboard
@@ -194,6 +194,12 @@ paths:
         Connects the internet source to the given network, also if it is connected to another
         one. The section `uplink` then goes to `connecting` and on to `connected` or `failed`.
 
+        A network is stored as soon as the connection has worked once; a wrong password is
+        never stored. The daemon connects to stored networks by itself, also after a restart.
+        A stored network needs no `password`; with one, the new password replaces the stored
+        one. If the attempt fails, `failed` is shown for at least 5 seconds, then the daemon
+        may go back to another stored network by itself.
+
         The password is a secret: it is not logged and never appears in a response, in the
         status or in an event.
       requestBody:
@@ -209,7 +215,7 @@ paths:
                   ssid: Hotel-Guest
                   password: made-up-password
               open:
-                summary: Open network
+                summary: Open network, or one that is already stored
                 value:
                   ssid: Airport-Free
                   password: null
@@ -234,7 +240,8 @@ paths:
       summary: Disconnect from the internet source
       description: |
         Ends the connection, or the attempt to connect. The section `uplink` then goes to
-        `disconnected`. The request has no body.
+        `disconnected` and stays there until the next `connect` or a restart of the device.
+        The network stays stored. The request has no body.
       responses:
         '202':
           description: Accepted; the result shows up in the section `uplink`.
@@ -247,8 +254,152 @@ paths:
         default:
           $ref: '#/components/responses/UnexpectedError'
 
+  /v0/uplink/networks:
+    get:
+      operationId: getUplinkNetworks
+      tags: [uplink]
+      summary: List the networks to choose from
+      description: |
+        The networks found by the last scan and the stored ones, with one entry per name: the
+        strongest first, stored networks out of range last. The daemon also scans by itself
+        from time to time. Networks that hide their name are not listed; `connect` works with
+        their name.
+
+        The list is not part of the status and causes no event.
+      responses:
+        '200':
+          description: The list. It is empty while there is no adapter.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UplinkNetworks'
+              examples:
+                found:
+                  summary: Two networks in range, one stored network out of range
+                  value:
+                    scanning: false
+                    networks:
+                      - ssid: Hotel-Guest
+                        signal: 72
+                        security: password
+                        saved: true
+                      - ssid: Airport-Free
+                        signal: 35
+                        security: open
+                        saved: false
+                      - ssid: Phone-Hotspot
+                        signal: null
+                        security: password
+                        saved: true
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+
+  /v0/uplink/scan:
+    post:
+      operationId: scanUplink
+      tags: [uplink]
+      summary: Look for networks
+      description: |
+        Starts a scan. `scanning` in `GET /v0/uplink/networks` is `true` until it is finished,
+        at most 15 seconds. The connection stays up. The request has no body.
+      responses:
+        '202':
+          description: Accepted; the result shows up in `GET /v0/uplink/networks`.
+        '409':
+          $ref: '#/components/responses/NotPossible'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '503':
+          $ref: '#/components/responses/ModuleUnavailable'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+
+  /v0/uplink/forget:
+    post:
+      operationId: forgetUplink
+      tags: [uplink]
+      summary: Forget a stored network
+      description: |
+        Deletes the stored network and its password. If the device is connected to it, the
+        connection ends.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UplinkForget'
+            example:
+              ssid: Hotel-Guest
+      responses:
+        '202':
+          description: Accepted; the result shows up in `GET /v0/uplink/networks`.
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '409':
+          $ref: '#/components/responses/NotPossible'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '503':
+          $ref: '#/components/responses/ModuleUnavailable'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+
 components:
   schemas:
+    UplinkForget:
+      type: object
+      description: The stored network to forget.
+      required: [ssid]
+      additionalProperties: false
+      properties:
+        ssid:
+          type: string
+          minLength: 1
+          description: Name of the network, 1 to 32 bytes in UTF-8.
+
+    UplinkNetworks:
+      type: object
+      description: The networks to choose from.
+      required: [scanning, networks]
+      properties:
+        scanning:
+          type: boolean
+          description: Whether a scan started by `POST /v0/uplink/scan` is still running.
+        networks:
+          type: array
+          items:
+            $ref: '#/components/schemas/UplinkNetwork'
+
+    UplinkNetwork:
+      type: object
+      description: One network. Several access points with the same name are one network.
+      required: [ssid, signal, security, saved]
+      properties:
+        ssid:
+          type: string
+          description: Name of the network.
+          examples: [Hotel-Guest]
+        signal:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 100
+          description: |
+            Signal strength in percent, of the strongest access point. `null` for a stored
+            network that is not in range.
+          examples: [72]
+        security:
+          type: string
+          description: |
+            - `open`: no password
+            - `password`: WPA2 or WPA3 with a password
+            - `unsupported`: cannot be used, for example because it needs a user name (802.1X)
+              or uses WEP
+          enum: [open, password, unsupported]
+        saved:
+          type: boolean
+          description: |
+            Whether the network is stored. The password itself is never returned.
+
     UplinkConnect:
       type: object
       description: The network to connect to.
@@ -267,7 +418,7 @@ components:
           writeOnly: true
           description: |
             Password of the network, printable ASCII characters only. `null` or left out for an
-            open network.
+            open network and for a stored one.
 
     Status:
       type: object

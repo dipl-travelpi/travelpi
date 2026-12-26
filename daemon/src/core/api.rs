@@ -14,8 +14,10 @@ use tokio::sync::watch;
 use tokio_stream::wrappers::WatchStream;
 use tokio_stream::{Stream, StreamExt};
 
-use crate::core::command::{CommandError, CommandSender, ConnectRequest, UplinkCommand};
-use crate::core::status::{ApStatus, ErrorBody, Section, Status, UplinkStatus};
+use crate::core::command::{
+    CommandError, CommandSender, ConnectRequest, ForgetRequest, UplinkCommand,
+};
+use crate::core::status::{ApStatus, ErrorBody, Section, Status, UplinkNetworks, UplinkStatus};
 
 /// Interval of the `: keep-alive` comment in the event stream.
 const KEEP_ALIVE: Duration = Duration::from_secs(30);
@@ -25,6 +27,8 @@ const KEEP_ALIVE: Duration = Duration::from_secs(30);
 pub struct Api {
     pub sections: Sections,
     pub commands: Commands,
+    /// Networks the uplink can connect to. Read on request only, not part of the status.
+    pub networks: watch::Receiver<UplinkNetworks>,
 }
 
 /// Latest value of every section.
@@ -46,6 +50,9 @@ pub fn router(api: Api) -> Router {
         .route("/v0/events", get(get_events))
         .route("/v0/uplink/connect", post(connect_uplink))
         .route("/v0/uplink/disconnect", post(disconnect_uplink))
+        .route("/v0/uplink/networks", get(get_networks))
+        .route("/v0/uplink/scan", post(scan_uplink))
+        .route("/v0/uplink/forget", post(forget_uplink))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(api)
@@ -95,6 +102,27 @@ async fn connect_uplink(
 
 async fn disconnect_uplink(State(api): State<Api>) -> Response {
     give(api.commands.uplink, UplinkCommand::Disconnect).await
+}
+
+async fn get_networks(State(api): State<Api>) -> Json<UplinkNetworks> {
+    Json(api.networks.borrow().clone())
+}
+
+async fn scan_uplink(State(api): State<Api>) -> Response {
+    give(api.commands.uplink, UplinkCommand::Scan).await
+}
+
+async fn forget_uplink(
+    State(api): State<Api>,
+    body: Result<Json<ForgetRequest>, JsonRejection>,
+) -> Response {
+    let Ok(Json(request)) = body else {
+        return invalid_request("The body does not fit this endpoint");
+    };
+    if let Err(reason) = request.check() {
+        return invalid_request(reason);
+    }
+    give(api.commands.uplink, UplinkCommand::Forget(request)).await
 }
 
 /// Hands a command to its module and turns the answer into a response.
@@ -152,7 +180,17 @@ mod tests {
         let (_uplink_reporter, uplink) = channel::<UplinkStatus>();
         let sections = Sections { ap, uplink };
         let commands = Commands::default();
-        (router(Api { sections, commands }), ap_reporter)
+        let networks = no_networks();
+        let api = Api {
+            sections,
+            commands,
+            networks,
+        };
+        (router(api), ap_reporter)
+    }
+
+    fn no_networks() -> watch::Receiver<UplinkNetworks> {
+        watch::channel(UplinkNetworks::default()).1
     }
 
     /// A router whose uplink module answers every command with `answer`.
@@ -174,6 +212,7 @@ mod tests {
             commands: Commands {
                 uplink: Some(sender),
             },
+            networks: no_networks(),
         })
     }
 
@@ -192,6 +231,8 @@ mod tests {
         for (path, body) in [
             ("/v0/uplink/connect", CONNECT),
             ("/v0/uplink/disconnect", ""),
+            ("/v0/uplink/scan", ""),
+            ("/v0/uplink/forget", r#"{"ssid":"Hotel-Guest"}"#),
         ] {
             let response = post_json(command_router(Ok(())), path, body).await;
             assert_eq!(response.status(), StatusCode::ACCEPTED, "{path}");
@@ -235,6 +276,18 @@ mod tests {
             let message = answer["message"].as_str().unwrap();
             assert!(!message.contains("secret") && !message.contains("12345678"));
         }
+    }
+
+    #[tokio::test]
+    async fn networks_can_be_read() {
+        let (app, _) = test_router();
+        let request = Request::get("/v0/uplink/networks")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let expected = serde_json::json!({"scanning": false, "networks": []});
+        assert_eq!(body_json(response).await, expected);
     }
 
     async fn body_json(response: Response) -> serde_json::Value {
