@@ -6,11 +6,12 @@ use std::time::Duration;
 
 use tokio::time::timeout;
 
+use super::dns;
 use super::profile::{Endpoint, Profile};
 use crate::modules::tool::run;
 
 /// Name of the tunnel interface. The firewall relies on it.
-const INTERFACE: &str = "wg0";
+pub const INTERFACE: &str = "wg0";
 /// Interface of the own Wi-Fi: what comes from there goes into the tunnel.
 const OWN_WIFI: &str = "wlan0";
 /// Mark on the encrypted packets WireGuard itself sends. The firewall relies on it.
@@ -40,6 +41,9 @@ pub trait System: Send {
 
     /// Time of the last handshake with the server in seconds since 1970; 0 for never.
     fn last_handshake(&mut self) -> impl Future<Output = Result<u64, String>> + Send;
+
+    /// Gives dnsmasq the servers it may ask.
+    fn set_dns(&mut self, servers: &str) -> impl Future<Output = Result<(), String>> + Send;
 }
 
 #[derive(Default)]
@@ -87,6 +91,10 @@ impl System for WireGuard {
             .nth(1)
             .and_then(|time| time.parse().ok())
             .ok_or_else(|| "wg shows no server".to_string())
+    }
+
+    async fn set_dns(&mut self, servers: &str) -> Result<(), String> {
+        dns::write(servers).await
     }
 }
 

@@ -111,11 +111,13 @@ async fn main() -> ExitCode {
             modules::firewall::run(reporter, firewall_receiver.clone())
         });
         let uplink_section = uplink.clone();
+        let firewall_section = firewall.clone();
         spawn_module(tunnel_reporter, move |reporter| {
             modules::tunnel::run(
                 reporter,
                 tunnel_receiver.clone(),
                 uplink_section.clone(),
+                firewall_section.clone(),
                 profiles_sender.clone(),
             )
         });
